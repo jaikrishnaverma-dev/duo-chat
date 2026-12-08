@@ -35,7 +35,16 @@ const joinRoomSchema = z.object({
 
 const slugParamSchema = z.string().regex(/^[A-Za-z0-9_-]{8,32}$/);
 
-export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Router {
+export interface RoomsRouterHooks {
+  onRoomDeleted?: (slug: string) => void;
+  onPartnerJoined?: (
+    slug: string,
+    partner: { id: number; name: string },
+    systemMessageId?: number
+  ) => void | Promise<void>;
+}
+
+export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
   const router = Router();
 
   router.post('/', createRoomLimiter, async (req: Request, res: Response) => {
@@ -264,7 +273,7 @@ export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Route
         const memberId = memberRes.insertId;
 
         const sysBody = encryptMessageBody(`${memberName} joined the room`);
-        await conn.query(
+        const [sysRes] = await conn.query<ResultSetHeader>(
           `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
            VALUES (?, ?, ?, ?, ?, ?, 'system')`,
           [
@@ -283,6 +292,7 @@ export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Route
           roomName: String(room.name),
           memberId,
           memberCount: count + 1,
+          systemMessageId: sysRes.insertId,
         };
       });
 
@@ -292,6 +302,14 @@ export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Route
         roomSlug: result.roomSlug,
         deviceTokenHash,
       });
+
+      if (hooks.onPartnerJoined) {
+        await hooks.onPartnerJoined(
+          result.roomSlug,
+          { id: result.memberId, name: memberName },
+          result.systemMessageId
+        );
+      }
 
       res.status(200).json({
         room: {
@@ -330,8 +348,8 @@ export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Route
     await fs.rm(roomUploadDir, { recursive: true, force: true }).catch(() => undefined);
 
     clearSessionCookies(res, auth.roomSlug);
-    if (onRoomDeleted) {
-      onRoomDeleted(auth.roomSlug);
+    if (hooks.onRoomDeleted) {
+      hooks.onRoomDeleted(auth.roomSlug);
     }
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });

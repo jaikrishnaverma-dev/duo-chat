@@ -3,18 +3,29 @@ import { config } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { pool } from './db/pool.js';
 import { createApp } from './app.js';
+import { setupSocketServer } from './socket/index.js';
 
 async function main(): Promise<void> {
   await runMigrations();
 
-  const app = createApp();
+  let socketManager: ReturnType<typeof setupSocketServer> | null = null;
+  const app = createApp({
+    roomHooks: {
+      onRoomDeleted: (slug) => socketManager?.emitRoomDeleted(slug),
+      onPartnerJoined: (slug, partner, systemMessageId) =>
+        socketManager?.emitPartnerJoined(slug, partner, systemMessageId),
+    },
+  });
+
   const server = http.createServer(app);
+  socketManager = setupSocketServer(server);
 
   server.listen(config.PORT, () => {
     console.log(`[duo] server listening on http://localhost:${config.PORT}`);
   });
 
   const shutdown = async () => {
+    socketManager?.io.close();
     server.close();
     await pool.end();
     process.exit(0);

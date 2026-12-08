@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { api, RoomInfoResponse } from './lib/api';
+import { ChatRoom } from './components/ChatRoom';
 import {
-  CheckIcon,
-  CopyIcon,
   HeartOutlineIcon,
   LockIcon,
   MoonIcon,
   SunIcon,
-  TrashIcon,
 } from './components/Icons';
 
 function getSlugFromPath(pathname: string): string | null {
@@ -223,7 +221,6 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
   const [password, setPassword] = useState('');
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const loadRoom = async () => {
     setLoading(true);
@@ -261,18 +258,6 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
     }
   };
 
-  const handleCopyLink = async () => {
-    await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleDelete = async () => {
-    if (!window.confirm('Delete this room and all messages permanently?')) return;
-    await api.deleteRoom(slug);
-    onExit();
-  };
-
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center p-6">
@@ -306,55 +291,13 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
 
   if (info.isMember) {
     return (
-      <div className="flex-1 flex flex-col safe-top safe-bottom">
-        <header className="px-4 py-3 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between bg-surface-lightCard/80 dark:bg-surface-card/80 backdrop-blur">
-          <div>
-            <h1 className="font-semibold text-base leading-tight">{info.room.name}</h1>
-            <p className="text-xs text-stone-500 dark:text-stone-400">
-              {info.partner ? `With ${info.partner.name}` : 'Waiting for partner to join'}
-            </p>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-            >
-              {dark ? <SunIcon /> : <MoonIcon />}
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              aria-label="Delete room and all data"
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-red-500 hover:bg-red-500/10"
-            >
-              <TrashIcon />
-            </button>
-          </div>
-        </header>
-
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="max-w-sm w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-6 text-center border border-stone-200/80 dark:border-white/10">
-            <h2 className="font-semibold text-lg mb-2">
-              {info.partner ? `You & ${info.partner.name}` : 'Invite your partner'}
-            </h2>
-            <p className="text-sm text-stone-600 dark:text-stone-400 mb-4">
-              {info.partner
-                ? 'Room locked to the two of you.'
-                : 'Share this private link and your room password.'}
-            </p>
-            <button
-              type="button"
-              onClick={handleCopyLink}
-              className="w-full min-h-[44px] px-4 rounded-2xl bg-accent text-white font-medium flex items-center justify-center gap-2"
-            >
-              {copied ? <CheckIcon /> : <CopyIcon className="w-4 h-4" />}
-              <span>{copied ? 'Link copied' : 'Copy invite link'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <ChatRoom
+        slug={slug}
+        initialInfo={info}
+        dark={dark}
+        onToggleTheme={onToggleTheme}
+        onRoomDeleted={onExit}
+      />
     );
   }
 

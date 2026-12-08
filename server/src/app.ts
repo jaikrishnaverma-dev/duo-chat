@@ -7,12 +7,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config/env.js';
 import { apiLimiter } from './middleware/rateLimit.js';
-import { createRoomsRouter } from './routes/rooms.js';
+import { createRoomsRouter, RoomsRouterHooks } from './routes/rooms.js';
+import { createMessagesRouter } from './routes/messages.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface CreateAppOptions {
-  onRoomDeleted?: (slug: string) => void;
+  roomHooks?: RoomsRouterHooks;
 }
 
 export function createApp(options: CreateAppOptions = {}): express.Express {
@@ -66,7 +67,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     res.json({ ok: true, service: 'duo' });
   });
 
-  app.use('/api/rooms', createRoomsRouter(options.onRoomDeleted));
+  app.use('/api/rooms', createRoomsRouter(options.roomHooks));
+  app.use('/api/rooms/:slug/messages', createMessagesRouter());
 
   // Serve built client in production if present
   const clientDist = path.resolve(__dirname, '../../client/dist');

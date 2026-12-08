@@ -1,3 +1,5 @@
+import { ChatMessage } from './types';
+
 export interface RoomInfoResponse {
   room: {
     id?: number;
@@ -91,4 +93,15 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}`, {
       method: 'DELETE',
     }),
+
+  getMessages: (slug: string, opts: { before?: number; after?: number; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.before !== undefined) params.set('before', String(opts.before));
+    if (opts.after !== undefined) params.set('after', String(opts.after));
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return apiFetch<{ messages: ChatMessage[]; hasMore: boolean }>(
+      `/api/rooms/${encodeURIComponent(slug)}/messages${qs ? `?${qs}` : ''}`
+    );
+  },
 };

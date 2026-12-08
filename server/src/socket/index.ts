@@ -1,0 +1,556 @@
+import http from 'node:http';
+import { Server as SocketIOServer, Socket } from 'socket.io';
+import cookie from 'cookie';
+import { z } from 'zod';
+import { RowDataPacket } from 'mysql2/promise';
+import { config } from '../config/env.js';
+import { pool } from '../db/pool.js';
+import { extractTokenFromCookies, resolveVerifiedMember } from '../middleware/auth.js';
+import { createOrGetMessage, getMessageById } from '../services/messages.js';
+import { encryptMessageBody } from '../utils/crypto.js';
+
+interface SocketAuthData {
+  memberId: number;
+  roomId: number;
+  roomSlug: string;
+  memberName: string;
+  roomName: string;
+  focused: boolean;
+}
+
+const sendSchema = z.object({
+  clientId: z.string().min(4).max(64),
+  body: z.string().min(1).max(8000),
+  type: z.enum(['text', 'media']).default('text'),
+  replyTo: z.number().int().positive().nullable().optional(),
+});
+
+const editSchema = z.object({
+  messageId: z.number().int().positive(),
+  body: z.string().trim().min(1).max(8000),
+});
+
+const deleteSchema = z.object({
+  messageId: z.number().int().positive(),
+});
+
+const reactionSchema = z.object({
+  messageId: z.number().int().positive(),
+  emoji: z.string().min(1).max(16),
+});
+
+const readSchema = z.object({
+  upToMessageId: z.number().int().positive(),
+});
+
+const presenceSchema = z.object({
+  focused: z.boolean(),
+});
+
+export interface SocketManager {
+  io: SocketIOServer;
+  emitRoomDeleted: (slug: string) => void;
+  emitPartnerJoined: (slug: string, partner: { id: number; name: string }, systemMessageId?: number) => Promise<void>;
+  hasFocusedSocket: (roomId: number, memberId: number) => boolean;
+}
+
+export type OnPushTrigger = (params: {
+  roomId: number;
+  roomSlug: string;
+  roomName: string;
+  senderId: number;
+  senderName: string;
+  recipientId: number;
+  body: string;
+  type: string;
+}) => Promise<void>;
+
+export function setupSocketServer(
+  httpServer: http.Server,
+  onPushTrigger?: OnPushTrigger
+): SocketManager {
+  const allowedOrigins = config.CLIENT_ORIGIN.split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const io = new SocketIOServer(httpServer, {
+    cors: {
+      origin: allowedOrigins,
+      credentials: true,
+    },
+  });
+
+  // Track roomId -> memberId -> Set<socketId>
+  const activeMembers = new Map<number, Map<number, Set<string>>>();
+  const socketFocus = new Map<string, boolean>();
+
+  function addPresence(roomId: number, memberId: number, socketId: string, focused: boolean) {
+    let roomMap = activeMembers.get(roomId);
+    if (!roomMap) {
+      roomMap = new Map();
+      activeMembers.set(roomId, roomMap);
+    }
+    let sockets = roomMap.get(memberId);
+    if (!sockets) {
+      sockets = new Set();
+      roomMap.set(memberId, sockets);
+    }
+    sockets.add(socketId);
+    socketFocus.set(socketId, focused);
+  }
+
+  function removePresence(roomId: number, memberId: number, socketId: string): boolean {
+    socketFocus.delete(socketId);
+    const roomMap = activeMembers.get(roomId);
+    if (!roomMap) return false;
+    const sockets = roomMap.get(memberId);
+    if (!sockets) return false;
+    sockets.delete(socketId);
+    if (sockets.size === 0) {
+      roomMap.delete(memberId);
+      if (roomMap.size === 0) {
+        activeMembers.delete(roomId);
+      }
+      return true; // went completely offline
+    }
+    return false;
+  }
+
+  function getOnlineMemberIds(roomId: number): number[] {
+    const roomMap = activeMembers.get(roomId);
+    if (!roomMap) return [];
+    return Array.from(roomMap.keys());
+  }
+
+  function hasFocusedSocket(roomId: number, memberId: number): boolean {
+    const sockets = activeMembers.get(roomId)?.get(memberId);
+    if (!sockets || sockets.size === 0) return false;
+    for (const sid of sockets) {
+      if (socketFocus.get(sid)) return true;
+    }
+    return false;
+  }
+
+  function isMemberOnline(roomId: number, memberId: number): boolean {
+    const sockets = activeMembers.get(roomId)?.get(memberId);
+    return Boolean(sockets && sockets.size > 0);
+  }
+
+  async function getPartnerId(roomId: number, myId: number): Promise<number | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT id FROM members WHERE room_id = ? AND id <> ? LIMIT 1',
+      [roomId, myId]
+    );
+    return rows.length > 0 ? Number(rows[0].id) : null;
+  }
+
+  io.use(async (socket, next) => {
+    try {
+      const cookies = cookie.parse(socket.handshake.headers.cookie || '');
+      const slug =
+        typeof socket.handshake.auth?.slug === 'string'
+          ? socket.handshake.auth.slug
+          : typeof socket.handshake.query?.slug === 'string'
+            ? socket.handshake.query.slug
+            : undefined;
+
+      const token = extractTokenFromCookies(cookies, slug);
+      const verified = await resolveVerifiedMember(token, slug);
+      if (!verified) {
+        next(new Error('Unauthorized'));
+        return;
+      }
+
+      socket.data.auth = {
+        memberId: verified.memberId,
+        roomId: verified.roomId,
+        roomSlug: verified.roomSlug,
+        memberName: verified.memberName,
+        roomName: verified.roomName,
+        focused: true,
+      } satisfies SocketAuthData;
+      next();
+    } catch {
+      next(new Error('Unauthorized'));
+    }
+  });
+
+  io.on('connection', (socket: Socket) => {
+    const auth = socket.data.auth as SocketAuthData;
+    const roomChannel = `room:${auth.roomSlug}`;
+
+    socket.on('join_room', async (payload: { focused?: boolean } | undefined, ack?: (res: unknown) => void) => {
+      try {
+        const focused = typeof payload?.focused === 'boolean' ? payload.focused : true;
+        await socket.join(roomChannel);
+        addPresence(auth.roomId, auth.memberId, socket.id, focused);
+
+        await pool.query('UPDATE members SET last_seen_at = NOW(3) WHERE id = ?', [auth.memberId]);
+
+        // Mark partner's undelivered messages as delivered
+        const [undelivered] = await pool.query<RowDataPacket[]>(
+          `SELECT m.id
+           FROM messages m
+           LEFT JOIN receipts r ON r.message_id = m.id AND r.member_id = ?
+           WHERE m.room_id = ? AND m.member_id <> ? AND (r.delivered_at IS NULL)`,
+          [auth.memberId, auth.roomId, auth.memberId]
+        );
+
+        if (undelivered.length > 0) {
+          const now = new Date();
+          const values = undelivered.map((u) => [Number(u.id), auth.memberId, now]);
+          await pool.query(
+            `INSERT INTO receipts (message_id, member_id, delivered_at)
+             VALUES ?
+             ON DUPLICATE KEY UPDATE delivered_at = COALESCE(delivered_at, VALUES(delivered_at))`,
+            [values]
+          );
+          io.to(roomChannel).emit('receipt:updated', {
+            memberId: auth.memberId,
+            messageIds: undelivered.map((u) => Number(u.id)),
+            deliveredAt: now.toISOString(),
+          });
+        }
+
+        const [memberRows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, name, joined_at, last_seen_at FROM members WHERE room_id = ? ORDER BY id ASC',
+          [auth.roomId]
+        );
+
+        const me = memberRows.find((m) => Number(m.id) === auth.memberId) || null;
+        const partnerRow = memberRows.find((m) => Number(m.id) !== auth.memberId) || null;
+
+        socket.to(roomChannel).emit('presence:update', {
+          memberId: auth.memberId,
+          online: true,
+          focused,
+          lastSeenAt: new Date().toISOString(),
+        });
+
+        ack?.({
+          ok: true,
+          onlineMemberIds: getOnlineMemberIds(auth.roomId),
+          me: me ? { id: Number(me.id), name: String(me.name) } : null,
+          partner: partnerRow
+            ? {
+                id: Number(partnerRow.id),
+                name: String(partnerRow.name),
+                lastSeenAt: partnerRow.last_seen_at
+                  ? new Date(partnerRow.last_seen_at).toISOString()
+                  : null,
+              }
+            : null,
+        });
+      } catch (err) {
+        console.error('[socket] join_room error:', err);
+        ack?.({ ok: false, error: 'Failed to join room' });
+      }
+    });
+
+    socket.on('message:send', async (payload: unknown, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = sendSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Invalid message payload' });
+          return;
+        }
+
+        const { clientId, body, type, replyTo } = parsed.data;
+        const { message, created } = await createOrGetMessage({
+          roomId: auth.roomId,
+          memberId: auth.memberId,
+          clientId,
+          body,
+          type,
+          replyTo: replyTo ?? null,
+        });
+
+        if (created) {
+          const partnerId = await getPartnerId(auth.roomId, auth.memberId);
+          if (partnerId !== null && isMemberOnline(auth.roomId, partnerId)) {
+            const now = new Date();
+            await pool.query(
+              `INSERT INTO receipts (message_id, member_id, delivered_at)
+               VALUES (?, ?, ?)
+               ON DUPLICATE KEY UPDATE delivered_at = COALESCE(delivered_at, VALUES(delivered_at))`,
+              [message.id, partnerId, now]
+            );
+            message.receipt = {
+              deliveredAt: now.toISOString(),
+              readAt: null,
+            };
+          }
+
+          io.to(roomChannel).emit('message:new', { message });
+
+          if (partnerId !== null && !hasFocusedSocket(auth.roomId, partnerId) && onPushTrigger) {
+            onPushTrigger({
+              roomId: auth.roomId,
+              roomSlug: auth.roomSlug,
+              roomName: auth.roomName,
+              senderId: auth.memberId,
+              senderName: auth.memberName,
+              recipientId: partnerId,
+              body,
+              type,
+            }).catch((err) => console.error('[push] trigger error:', err));
+          }
+        }
+
+        ack?.({ ok: true, message });
+      } catch (err) {
+        console.error('[socket] message:send error:', err);
+        ack?.({ ok: false, error: 'Failed to send message' });
+      }
+    });
+
+    socket.on('message:edit', async (payload: unknown, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = editSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Invalid edit payload' });
+          return;
+        }
+        const { messageId, body } = parsed.data;
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, member_id, deleted_at, type FROM messages WHERE id = ? AND room_id = ? LIMIT 1',
+          [messageId, auth.roomId]
+        );
+        if (rows.length === 0) {
+          ack?.({ ok: false, error: 'Message not found' });
+          return;
+        }
+        if (Number(rows[0].member_id) !== auth.memberId) {
+          ack?.({ ok: false, error: 'You can only edit your own messages' });
+          return;
+        }
+        if (rows[0].deleted_at || rows[0].type !== 'text') {
+          ack?.({ ok: false, error: 'Message cannot be edited' });
+          return;
+        }
+
+        const enc = encryptMessageBody(body);
+        await pool.query(
+          'UPDATE messages SET body_enc = ?, iv = ?, tag = ?, edited_at = NOW(3) WHERE id = ?',
+          [enc.bodyEnc, enc.iv, enc.tag, messageId]
+        );
+
+        const updated = await getMessageById(messageId, auth.roomId, auth.memberId);
+        if (updated) {
+          io.to(roomChannel).emit('message:updated', { message: updated });
+        }
+        ack?.({ ok: true, message: updated });
+      } catch (err) {
+        console.error('[socket] message:edit error:', err);
+        ack?.({ ok: false, error: 'Failed to edit message' });
+      }
+    });
+
+    socket.on('message:delete', async (payload: unknown, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = deleteSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Invalid delete payload' });
+          return;
+        }
+        const { messageId } = parsed.data;
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, member_id FROM messages WHERE id = ? AND room_id = ? LIMIT 1',
+          [messageId, auth.roomId]
+        );
+        if (rows.length === 0) {
+          ack?.({ ok: false, error: 'Message not found' });
+          return;
+        }
+        if (Number(rows[0].member_id) !== auth.memberId) {
+          ack?.({ ok: false, error: 'You can only delete your own messages' });
+          return;
+        }
+
+        const tombstone = encryptMessageBody('');
+        const now = new Date();
+        await pool.query(
+          'UPDATE messages SET body_enc = ?, iv = ?, tag = ?, deleted_at = ? WHERE id = ?',
+          [tombstone.bodyEnc, tombstone.iv, tombstone.tag, now, messageId]
+        );
+
+        const deletedAt = now.toISOString();
+        io.to(roomChannel).emit('message:deleted', { messageId, deletedAt });
+        ack?.({ ok: true, messageId, deletedAt });
+      } catch (err) {
+        console.error('[socket] message:delete error:', err);
+        ack?.({ ok: false, error: 'Failed to delete message' });
+      }
+    });
+
+    socket.on('reaction:toggle', async (payload: unknown, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = reactionSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Invalid reaction payload' });
+          return;
+        }
+        const { messageId, emoji } = parsed.data;
+
+        const [msgCheck] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM messages WHERE id = ? AND room_id = ? AND deleted_at IS NULL LIMIT 1',
+          [messageId, auth.roomId]
+        );
+        if (msgCheck.length === 0) {
+          ack?.({ ok: false, error: 'Message not found' });
+          return;
+        }
+
+        const [existing] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM reactions WHERE message_id = ? AND member_id = ? AND emoji = ? LIMIT 1',
+          [messageId, auth.memberId, emoji]
+        );
+
+        if (existing.length > 0) {
+          await pool.query('DELETE FROM reactions WHERE id = ?', [existing[0].id]);
+        } else {
+          await pool.query(
+            'INSERT INTO reactions (message_id, member_id, emoji) VALUES (?, ?, ?)',
+            [messageId, auth.memberId, emoji]
+          );
+        }
+
+        const [reactionRows] = await pool.query<RowDataPacket[]>(
+          'SELECT emoji, member_id AS memberId FROM reactions WHERE message_id = ? ORDER BY id ASC',
+          [messageId]
+        );
+        const reactions = reactionRows.map((r) => ({
+          emoji: String(r.emoji),
+          memberId: Number(r.memberId),
+        }));
+
+        io.to(roomChannel).emit('reaction:updated', { messageId, reactions });
+        ack?.({ ok: true, reactions });
+      } catch (err) {
+        console.error('[socket] reaction:toggle error:', err);
+        ack?.({ ok: false, error: 'Failed to toggle reaction' });
+      }
+    });
+
+    socket.on('typing:start', (ack?: (res: unknown) => void) => {
+      socket.to(roomChannel).emit('typing:update', { memberId: auth.memberId, typing: true });
+      ack?.({ ok: true });
+    });
+
+    socket.on('typing:stop', (ack?: (res: unknown) => void) => {
+      socket.to(roomChannel).emit('typing:update', { memberId: auth.memberId, typing: false });
+      ack?.({ ok: true });
+    });
+
+    socket.on('receipt:read', async (payload: unknown, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = readSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Invalid receipt payload' });
+          return;
+        }
+        const { upToMessageId } = parsed.data;
+        const [unreadRows] = await pool.query<RowDataPacket[]>(
+          `SELECT m.id
+           FROM messages m
+           LEFT JOIN receipts r ON r.message_id = m.id AND r.member_id = ?
+           WHERE m.room_id = ? AND m.member_id <> ? AND m.id <= ? AND r.read_at IS NULL`,
+          [auth.memberId, auth.roomId, auth.memberId, upToMessageId]
+        );
+
+        if (unreadRows.length > 0) {
+          const now = new Date();
+          const values = unreadRows.map((u) => [Number(u.id), auth.memberId, now, now]);
+          await pool.query(
+            `INSERT INTO receipts (message_id, member_id, delivered_at, read_at)
+             VALUES ?
+             ON DUPLICATE KEY UPDATE
+               delivered_at = COALESCE(delivered_at, VALUES(delivered_at)),
+               read_at = COALESCE(read_at, VALUES(read_at))`,
+            [values]
+          );
+
+          io.to(roomChannel).emit('receipt:updated', {
+            memberId: auth.memberId,
+            messageIds: unreadRows.map((u) => Number(u.id)),
+            deliveredAt: now.toISOString(),
+            readAt: now.toISOString(),
+          });
+        }
+
+        ack?.({ ok: true });
+      } catch (err) {
+        console.error('[socket] receipt:read error:', err);
+        ack?.({ ok: false, error: 'Failed to mark read' });
+      }
+    });
+
+    socket.on('presence', async (payload: unknown, ack?: (res: unknown) => void) => {
+      const parsed = presenceSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid presence payload' });
+        return;
+      }
+      socketFocus.set(socket.id, parsed.data.focused);
+      await pool
+        .query('UPDATE members SET last_seen_at = NOW(3) WHERE id = ?', [auth.memberId])
+        .catch(() => undefined);
+
+      socket.to(roomChannel).emit('presence:update', {
+        memberId: auth.memberId,
+        online: true,
+        focused: parsed.data.focused,
+        lastSeenAt: new Date().toISOString(),
+      });
+      ack?.({ ok: true });
+    });
+
+    socket.on('disconnect', async () => {
+      const wentOffline = removePresence(auth.roomId, auth.memberId, socket.id);
+      const nowIso = new Date().toISOString();
+      await pool
+        .query('UPDATE members SET last_seen_at = NOW(3) WHERE id = ?', [auth.memberId])
+        .catch(() => undefined);
+
+      if (wentOffline) {
+        socket.to(roomChannel).emit('typing:update', { memberId: auth.memberId, typing: false });
+        socket.to(roomChannel).emit('presence:update', {
+          memberId: auth.memberId,
+          online: false,
+          focused: false,
+          lastSeenAt: nowIso,
+        });
+      }
+    });
+  });
+
+  return {
+    io,
+    emitRoomDeleted: (slug: string) => {
+      const channel = `room:${slug}`;
+      io.to(channel).emit('room:deleted', { slug });
+      io.in(channel).disconnectSockets(true);
+    },
+    emitPartnerJoined: async (
+      slug: string,
+      partner: { id: number; name: string },
+      systemMessageId?: number
+    ) => {
+      const channel = `room:${slug}`;
+      io.to(channel).emit('partner:joined', { partner });
+      if (systemMessageId) {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT id AS room_id FROM rooms WHERE slug = ? LIMIT 1',
+          [slug]
+        );
+        if (rows.length > 0) {
+          const msg = await getMessageById(systemMessageId, Number(rows[0].room_id), partner.id);
+          if (msg) {
+            io.to(channel).emit('message:new', { message: msg });
+          }
+        }
+      }
+    },
+    hasFocusedSocket,
+  };
+}
