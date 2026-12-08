@@ -931,12 +931,14 @@ export function ChatRoom({
 
       <InstallPrompt />
 
-      {/* Message List */}
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-3.5 py-4 space-y-1"
-      >
+      {/* Message List with WhatsApp-style doodle wallpaper */}
+      <div className="relative flex-1 overflow-hidden flex flex-col">
+        <ChatWallpaper />
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="relative z-10 flex-1 overflow-y-auto px-3.5 py-4 space-y-1"
+        >
         <div ref={topSentinelRef} className="h-1" />
 
         {loadingOlder && (
@@ -978,7 +980,7 @@ export function ChatRoom({
                   <React.Fragment key={msg.clientId}>
                     {showDay && <DaySeparator label={formatDayLabel(msg.createdAt)} />}
                     <div className="py-2 text-center">
-                      <span className="inline-block px-3 py-1 rounded-full text-xs text-stone-500 dark:text-stone-400 bg-stone-200/60 dark:bg-surface-card">
+                      <span className="inline-block px-3 py-1 rounded-full text-xs text-stone-600 dark:text-stone-400 bg-white/80 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
                         {msg.body}
                       </span>
                     </div>
@@ -1043,7 +1045,7 @@ export function ChatRoom({
             {/* Animated 3-dot typing indicator bubble */}
             {partnerTyping && (
               <div className="flex items-start mt-2">
-                <div className="px-4 py-3 rounded-[18px] rounded-bl-[5px] bg-surface-lightPartner dark:bg-surface-partner flex items-center gap-1.5">
+                <div className="px-4 py-3 rounded-[18px] rounded-bl-[5px] bg-surface-lightPartner dark:bg-surface-partner shadow-sm dark:shadow-none flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-1" />
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-2" />
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-3" />
@@ -1052,6 +1054,7 @@ export function ChatRoom({
             )}
           </>
         )}
+        </div>
       </div>
 
       {/* Jump to latest + unread badge */}
@@ -1293,9 +1296,109 @@ export function ChatRoom({
 function DaySeparator({ label }: { label: string }) {
   return (
     <div className="py-3 flex justify-center">
-      <span className="px-3 py-1 rounded-full text-xs font-medium text-stone-600 dark:text-stone-400 bg-stone-200/70 dark:bg-surface-card">
+      <span className="px-3 py-1 rounded-full text-xs font-medium text-stone-700 dark:text-stone-400 bg-white/85 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
         {label}
       </span>
     </div>
+  );
+}
+
+function ChatWallpaper() {
+  return (
+    <svg
+      className="pointer-events-none absolute inset-0 w-full h-full text-emerald-950/[0.08] dark:text-stone-200/[0.045]"
+      aria-hidden="true"
+    >
+      <defs>
+        <pattern
+          id="duo-chat-doodles"
+          width="168"
+          height="168"
+          patternUnits="userSpaceOnUse"
+        >
+          {/* Heart */}
+          <path
+            d="M28 31c-2.5-3.2-7.5-2.6-9.2 1-1.6 3.5.3 7.5 9.2 13 8.9-5.5 10.8-9.5 9.2-13-1.7-3.6-6.7-4.2-9.2-1z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            transform="rotate(-12 28 36)"
+          />
+          {/* Speech bubble */}
+          <path
+            d="M84 22h18a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H91l-6 5v-5h-1a5 5 0 0 1-5-5V27a5 5 0 0 1 5-5z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            transform="rotate(8 93 34)"
+          />
+          {/* Sparkle star */}
+          <path
+            d="M142 26l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          {/* Crescent moon */}
+          <path
+            d="M34 86a10 10 0 1 0 11 11 8 8 0 0 1-11-11z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {/* Paper plane */}
+          <path
+            d="M82 94l22-9-8 21-4-8-10-4z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          {/* Music note */}
+          <path
+            d="M140 106V88l12-3v17"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="136.5" cy="107" r="3.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="148.5" cy="103" r="3.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          {/* Coffee cup */}
+          <path
+            d="M22 138h16v9a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7v-9zm16 2h3a3 3 0 0 1 0 6h-3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {/* Double rings (duo) */}
+          <circle cx="88" cy="144" r="7" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="98" cy="144" r="7" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          {/* Camera */}
+          <rect
+            x="130"
+            y="134"
+            width="22"
+            height="16"
+            rx="3.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <circle cx="141" cy="142" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#duo-chat-doodles)" />
+    </svg>
   );
 }

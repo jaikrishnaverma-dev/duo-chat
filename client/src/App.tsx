@@ -26,7 +26,7 @@ export function App() {
     localStorage.setItem('duo_theme', dark ? 'dark' : 'light');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', dark ? '#0E0F12' : '#F7F6F3');
+      metaTheme.setAttribute('content', dark ? '#0E0F12' : '#E7F3EA');
     }
   }, [dark]);
 

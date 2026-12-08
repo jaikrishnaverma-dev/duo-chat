@@ -176,8 +176,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           <div
             className={`max-w-full rounded-[18px] px-3.5 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap ${
               isOwn
-                ? `bg-accent text-white ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
-                : `bg-surface-lightPartner text-stone-900 dark:bg-surface-partner dark:text-stone-100 ${
+                ? `bg-accent text-white shadow-sm dark:shadow-none ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
+                : `bg-surface-lightPartner text-stone-900 shadow-sm dark:shadow-none dark:bg-surface-partner dark:text-stone-100 ${
                     groupedWithNext ? '' : 'rounded-bl-[5px]'
                   }`
             }`}

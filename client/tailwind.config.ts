@@ -15,9 +15,9 @@ export default {
           card: '#17191E',
           elevated: '#20232A',
           partner: '#22252C',
-          light: '#F7F6F3',
-          lightCard: '#FFFFFF',
-          lightPartner: '#ECEAE5',
+          light: '#E7F3EA',
+          lightCard: '#F7FCF8',
+          lightPartner: '#FFFFFF',
         },
       },
       keyframes: {
