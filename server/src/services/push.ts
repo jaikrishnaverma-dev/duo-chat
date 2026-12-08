@@ -34,7 +34,8 @@ function summarizePushBody(body: string, type: string): string {
 
 async function dispatchToSubscriptions(
   subs: RowDataPacket[],
-  buildPayload: (hidePreview: boolean) => string
+  buildPayload: (hidePreview: boolean) => string,
+  options: { ttl?: number; urgency?: 'very-low' | 'low' | 'normal' | 'high' } = {}
 ): Promise<{ sent: number; failed: number }> {
   let sent = 0;
   let failed = 0;
@@ -54,7 +55,10 @@ async function dispatchToSubscriptions(
             },
           },
           payload,
-          { TTL: 86400 }
+          {
+            TTL: options.ttl ?? 86400,
+            ...(options.urgency ? { urgency: options.urgency } : {}),
+          }
         );
         sent += 1;
       } catch (err: unknown) {
@@ -135,5 +139,37 @@ export async function sendTestPushToMember(params: {
       tag: `duo-test-${params.roomSlug}`,
       vibrate: [120, 60, 120],
     })
+  );
+}
+
+export async function sendRingPushToMember(params: {
+  roomSlug: string;
+  roomName: string;
+  senderName: string;
+  recipientId: number;
+}): Promise<{ sent: number; failed: number }> {
+  if (!vapidConfigured) {
+    return { sent: 0, failed: 0 };
+  }
+  const [subs] = await pool.query<RowDataPacket[]>(
+    'SELECT id, endpoint, p256dh, auth, hide_preview FROM push_subscriptions WHERE member_id = ?',
+    [params.recipientId]
+  );
+  if (subs.length === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  return dispatchToSubscriptions(
+    subs,
+    (hidePreview) =>
+      JSON.stringify({
+        title: hidePreview ? params.roomName : `${params.senderName} is ringing you`,
+        body: hidePreview ? 'Someone is ringing you 🔔' : 'Come check your Duo chat 💌',
+        url: `/r/${params.roomSlug}?ring=1`,
+        tag: `duo-ring-${params.roomSlug}`,
+        requireInteraction: true,
+        renotify: true,
+        vibrate: [500, 200, 500, 200, 500, 200, 500],
+      }),
+    { ttl: 120, urgency: 'high' }
   );
 }

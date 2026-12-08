@@ -34,6 +34,7 @@ import {
   MoonIcon,
   MoreIcon,
   PaperclipIcon,
+  PhoneRingIcon,
   SendIcon,
   SunIcon,
 } from './Icons';
@@ -99,6 +100,14 @@ export function ChatRoom({
   } | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
+  const [ringingCooldown, setRingingCooldown] = useState(false);
+  const [ringFeedback, setRingFeedback] = useState<string | null>(null);
+  const [incomingRing, setIncomingRing] = useState<{ fromName: string } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('ring') === '1'
+      ? { fromName: initialInfo.partner?.name || 'Partner' }
+      : null;
+  });
 
   const mediaItems = useMemo(() => extractMessageMediaItems(messages), [messages]);
 
@@ -537,7 +546,22 @@ export function ChatRoom({
       onRoomDeleted();
     });
 
+    socket.on('ring:incoming', (data: { fromName: string }) => {
+      setIncomingRing({ fromName: data.fromName });
+      soundEngine.startRingtone();
+      const isBg = lockedRef.current || document.visibilityState !== 'visible' || !document.hasFocus();
+      if (isBg && Notification.permission === 'granted') {
+        showLocalNotification({
+          title: `${data.fromName} is ringing you`,
+          body: 'Come check your Duo chat 💌',
+          url: `/r/${slug}?ring=1`,
+          tag: `duo-ring-${slug}`,
+        }).catch(() => undefined);
+      }
+    });
+
     return () => {
+      soundEngine.stopRingtone();
       socket.disconnect();
       socketRef.current = null;
     };
@@ -976,6 +1000,42 @@ export function ChatRoom({
     onRoomDeleted();
   };
 
+  const handleRingPartner = () => {
+    if (ringingCooldown || !socketRef.current?.connected) return;
+    setRingingCooldown(true);
+    setRingFeedback(`Ringing ${partner?.name || 'partner'}...`);
+    soundEngine.play('ping');
+    navigator.vibrate?.([80, 40, 80]);
+
+    socketRef.current.emit(
+      'ring:partner',
+      (ack?: { ok: boolean; online?: boolean; pushed?: number; error?: string }) => {
+        if (!ack?.ok) {
+          setRingFeedback(ack?.error || 'Could not ring right now');
+          setRingingCooldown(false);
+        } else if (ack.pushed && ack.pushed > 0) {
+          setRingFeedback(`Ringing ${partner?.name || 'partner'} (urgent push sent)`);
+        } else if (ack.online) {
+          setRingFeedback(`Ringing ${partner?.name || 'partner'} in app`);
+        } else {
+          setRingFeedback(
+            `${partner?.name || 'Partner'} hasn't enabled notifications yet`
+          );
+        }
+        window.setTimeout(() => setRingFeedback(null), 4000);
+        window.setTimeout(() => setRingingCooldown(false), 15000);
+      }
+    );
+  };
+
+  const dismissIncomingRing = () => {
+    soundEngine.stopRingtone();
+    setIncomingRing(null);
+    if (window.location.search.includes('ring=1')) {
+      window.history.replaceState({}, '', `/r/${slug}`);
+    }
+  };
+
   const triggerHighlight = useCallback((messageId: number) => {
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current);
@@ -1068,6 +1128,19 @@ export function ChatRoom({
         </div>
 
         <div className="flex items-center gap-0.5 relative" onClick={(e) => e.stopPropagation()}>
+          {partner && (
+            <button
+              type="button"
+              disabled={ringingCooldown || !connected}
+              onClick={handleRingPartner}
+              aria-label={`Ring ${partner.name}'s phone`}
+              title={`Ring ${partner.name}`}
+              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
+            >
+              <PhoneRingIcon />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}
@@ -1089,6 +1162,39 @@ export function ChatRoom({
       </header>
 
       <InstallPrompt />
+
+      {ringFeedback && (
+        <div className="mx-3 mt-2 px-3.5 py-2 rounded-2xl bg-accent/15 border border-accent/30 text-xs font-medium text-center animate-pop-spring">
+          {ringFeedback}
+        </div>
+      )}
+
+      {incomingRing && (
+        <div
+          role="alertdialog"
+          aria-label="Incoming partner ring"
+          className="mx-3 mt-2 p-3.5 rounded-2xl bg-accent text-white shadow-lg flex items-center justify-between gap-3 animate-pop-spring"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0 animate-pulse">
+              <PhoneRingIcon className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="font-semibold text-sm truncate">
+                {incomingRing.fromName} is ringing you
+              </div>
+              <div className="text-xs text-white/85">Tap to dismiss the ring</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={dismissIncomingRing}
+            className="min-h-[38px] px-3.5 rounded-xl bg-white text-accent font-semibold text-xs shrink-0"
+          >
+            I&apos;m here
+          </button>
+        </div>
+      )}
 
       {showNotifPrompt && (
         <div className="mx-3 mt-2 px-3.5 py-2.5 rounded-2xl bg-accent/12 border border-accent/30 flex items-center justify-between gap-3 text-xs">

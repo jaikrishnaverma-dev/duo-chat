@@ -66,9 +66,17 @@ export type OnPushTrigger = (params: {
   type: string;
 }) => Promise<void>;
 
+export type OnRingTrigger = (params: {
+  roomSlug: string;
+  roomName: string;
+  senderName: string;
+  recipientId: number;
+}) => Promise<{ sent: number; failed: number }>;
+
 export function setupSocketServer(
   httpServer: http.Server,
-  onPushTrigger?: OnPushTrigger
+  onPushTrigger?: OnPushTrigger,
+  onRingTrigger?: OnRingTrigger
 ): SocketManager {
   const allowedOrigins = config.CLIENT_ORIGIN.split(',')
     .map((s) => s.trim())
@@ -84,6 +92,7 @@ export function setupSocketServer(
   // Track roomId -> memberId -> Set<socketId>
   const activeMembers = new Map<number, Map<number, Set<string>>>();
   const socketFocus = new Map<string, boolean>();
+  const lastRingAt = new Map<string, number>();
 
   function addPresence(roomId: number, memberId: number, socketId: string, focused: boolean) {
     let roomMap = activeMembers.get(roomId);
@@ -505,6 +514,52 @@ export function setupSocketServer(
         lastSeenAt: new Date().toISOString(),
       });
       ack?.({ ok: true });
+    });
+
+    socket.on('ring:partner', async (ack?: (res: unknown) => void) => {
+      try {
+        const key = `${auth.roomId}:${auth.memberId}`;
+        const now = Date.now();
+        const prev = lastRingAt.get(key) || 0;
+        const cooldownMs = 15_000;
+        if (now - prev < cooldownMs) {
+          const waitSec = Math.ceil((cooldownMs - (now - prev)) / 1000);
+          ack?.({ ok: false, error: `Wait ${waitSec}s before ringing again` });
+          return;
+        }
+        lastRingAt.set(key, now);
+
+        const partnerId = await getPartnerId(auth.roomId, auth.memberId);
+        if (partnerId === null) {
+          ack?.({ ok: false, error: 'Partner has not joined yet' });
+          return;
+        }
+
+        const online = isMemberOnline(auth.roomId, partnerId);
+        if (online) {
+          socket.to(roomChannel).emit('ring:incoming', {
+            fromMemberId: auth.memberId,
+            fromName: auth.memberName,
+            sentAt: new Date(now).toISOString(),
+          });
+        }
+
+        let pushed = 0;
+        if (!hasFocusedSocket(auth.roomId, partnerId) && onRingTrigger) {
+          const pushRes = await onRingTrigger({
+            roomSlug: auth.roomSlug,
+            roomName: auth.roomName,
+            senderName: auth.memberName,
+            recipientId: partnerId,
+          }).catch(() => ({ sent: 0, failed: 0 }));
+          pushed = pushRes.sent;
+        }
+
+        ack?.({ ok: true, online, pushed });
+      } catch (err) {
+        console.error('[socket] ring:partner error:', err);
+        ack?.({ ok: false, error: 'Could not ring partner' });
+      }
     });
 
     socket.on('disconnect', async () => {

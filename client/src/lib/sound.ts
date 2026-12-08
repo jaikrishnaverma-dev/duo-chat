@@ -8,6 +8,7 @@ class SoundEngine {
   private unlocked = false;
   private muted: boolean;
   private volume: number;
+  private ringTimer: number | null = null;
 
   constructor() {
     this.muted = localStorage.getItem(MUTE_KEY) === 'true';
@@ -80,6 +81,46 @@ class SoundEngine {
     } else if (tone === 'ping') {
       this.beep(ctx, now, 523.25, 659.25, 0.12, gainLevel);
       this.beep(ctx, now + 0.13, 659.25, 783.99, 0.15, gainLevel);
+    }
+  }
+
+  startRingtone(): void {
+    this.stopRingtone();
+    if (this.muted || this.volume <= 0) return;
+    this.unlock();
+
+    let count = 0;
+    const playBurst = () => {
+      const ctx = this.ctx;
+      if (!ctx || this.muted) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => undefined);
+      }
+      const now = ctx.currentTime;
+      const gain = Math.max(0.25, this.volume) * 0.5;
+      // Classic gentle double-chirp phone ring burst
+      this.beep(ctx, now, 659.25, 880, 0.16, gain);
+      this.beep(ctx, now + 0.18, 880, 987.77, 0.18, gain);
+      this.beep(ctx, now + 0.45, 659.25, 880, 0.16, gain);
+      this.beep(ctx, now + 0.63, 880, 987.77, 0.2, gain);
+      navigator.vibrate?.([400, 180, 400]);
+    };
+
+    playBurst();
+    this.ringTimer = window.setInterval(() => {
+      count += 1;
+      if (count >= 7) {
+        this.stopRingtone();
+        return;
+      }
+      playBurst();
+    }, 1800);
+  }
+
+  stopRingtone(): void {
+    if (this.ringTimer !== null) {
+      window.clearInterval(this.ringTimer);
+      this.ringTimer = null;
     }
   }
 

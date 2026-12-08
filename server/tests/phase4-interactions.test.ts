@@ -141,6 +141,22 @@ test('Phase 4: reply, edit, delete, reactions, typing, presence, and read receip
   assert.equal(delAck.ok, true);
   assert.ok(delAck.deletedAt);
 
+  // Ring partner event + cooldown enforcement
+  const ringReceived = new Promise<{ fromName: string }>((resolve) =>
+    sockB.once('ring:incoming', resolve)
+  );
+  const ringAck = await new Promise<{ ok: boolean; online?: boolean }>((r) =>
+    sockA.emit('ring:partner', r)
+  );
+  assert.equal(ringAck.ok, true);
+  assert.equal(ringAck.online, true);
+  assert.equal((await ringReceived).fromName, 'Alice');
+
+  const ringCooldownAck = await new Promise<{ ok: boolean; error?: string }>((r) =>
+    sockA.emit('ring:partner', r)
+  );
+  assert.equal(ringCooldownAck.ok, false);
+
   sockA.disconnect();
   sockB.disconnect();
   await fetch(`${baseUrl}/api/rooms/${slug}`, { method: 'DELETE', headers: { Cookie: cookieAlice } });

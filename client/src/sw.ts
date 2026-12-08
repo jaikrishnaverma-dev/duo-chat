@@ -29,6 +29,8 @@ self.addEventListener('push', (event) => {
     url?: string;
     tag?: string;
     vibrate?: number[];
+    requireInteraction?: boolean;
+    renotify?: boolean;
   } = {};
 
   try {
@@ -38,12 +40,17 @@ self.addEventListener('push', (event) => {
   }
 
   const title = data.title || 'Duo';
-  const options: NotificationOptions & { vibrate?: number[] } = {
+  const options: NotificationOptions & {
+    vibrate?: number[];
+    renotify?: boolean;
+  } = {
     body: data.body || 'New message 💌',
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     tag: data.tag || 'duo-message',
     vibrate: data.vibrate || [120, 60, 120],
+    requireInteraction: Boolean(data.requireInteraction),
+    renotify: Boolean(data.renotify),
     data: { url: data.url || '/' },
   };
 
@@ -62,7 +69,7 @@ self.addEventListener('notificationclick', (event) => {
           if ('focus' in client) {
             client.focus();
           }
-          if ('navigate' in client && url.pathname !== targetUrl) {
+          if ('navigate' in client && `${url.pathname}${url.search}` !== targetUrl) {
             return client.navigate(targetUrl);
           }
           return client;
