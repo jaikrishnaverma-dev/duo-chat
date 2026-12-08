@@ -63,6 +63,7 @@ export function ChatRoom({
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [editTarget, setEditTarget] = useState<ChatMessage | null>(null);
   const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
   const [nearBottom, setNearBottom] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -94,6 +95,7 @@ export function ChatRoom({
   const prevScrollHeightRef = useRef<number | null>(null);
   const shouldScrollToBottomRef = useRef(false);
   const maxServerIdRef = useRef<number>(0);
+  const highlightTimerRef = useRef<number | null>(null);
 
   // Typing throttle/debounce timers
   const lastTypingSentRef = useRef<number>(0);
@@ -864,10 +866,41 @@ export function ChatRoom({
     onRoomDeleted();
   };
 
-  const scrollToMessage = (messageId: number) => {
-    const el = document.getElementById(`msg-${messageId}`);
+  const triggerHighlight = useCallback((messageId: number) => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    setHighlightedId(messageId);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId((curr) => (curr === messageId ? null : curr));
+      highlightTimerRef.current = null;
+    }, 1600);
+  }, []);
+
+  const scrollToMessage = async (messageId: number) => {
+    let el = document.getElementById(`msg-${messageId}`);
+    if (!el && hasMore) {
+      // Load older pages until the target message is in the DOM (capped to avoid unbounded loops)
+      let cursor = messages.find((m) => m.id > 0)?.id;
+      let more: boolean = hasMore;
+      for (let i = 0; i < 6 && more && cursor; i += 1) {
+        const res = await api.getMessages(slug, { before: cursor, limit: 50 }).catch(() => null);
+        if (!res || res.messages.length === 0) break;
+        mergeServerMessages(res.messages, true);
+        more = res.hasMore;
+        setHasMore(more);
+        cursor = res.messages[0]?.id;
+        if (res.messages.some((m) => m.id === messageId)) {
+          break;
+        }
+      }
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      el = document.getElementById(`msg-${messageId}`);
+    }
+
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      triggerHighlight(messageId);
     }
   };
 
@@ -1018,6 +1051,7 @@ export function ChatRoom({
                     partnerName={partner?.name || 'Partner'}
                     groupedWithPrev={groupedWithPrev}
                     groupedWithNext={groupedWithNext}
+                    highlighted={highlightedId === msg.id}
                     activeMenu={activeMenuId === msg.id}
                     onOpenMenu={(id) => setActiveMenuId(id)}
                     onToggleReaction={handleToggleReaction}

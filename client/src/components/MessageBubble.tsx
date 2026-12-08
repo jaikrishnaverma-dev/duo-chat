@@ -14,6 +14,7 @@ interface MessageBubbleProps {
   myName: string;
   groupedWithPrev: boolean;
   groupedWithNext: boolean;
+  highlighted?: boolean;
   activeMenu: boolean;
   onOpenMenu: (messageId: number | null) => void;
   onToggleReaction: (messageId: number, emoji: string) => void;
@@ -33,6 +34,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   myName,
   groupedWithPrev,
   groupedWithNext,
+  highlighted = false,
   activeMenu,
   onOpenMenu,
   onToggleReaction,
@@ -180,8 +182,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   return (
     <div
       id={`msg-${message.id}`}
-      className={`group relative flex flex-col ${isOwn ? 'items-end' : 'items-start'} ${
-        groupedWithPrev ? 'mt-0.5' : 'mt-2.5'
+      className={`group relative flex flex-col transition-colors duration-500 rounded-2xl ${
+        isOwn ? 'items-end' : 'items-start'
+      } ${groupedWithPrev ? 'mt-0.5' : 'mt-2.5'} ${
+        highlighted ? 'bg-accent/20 dark:bg-accent/25 ring-2 ring-accent/60 -mx-1.5 px-1.5 py-1' : ''
       }`}
     >
       {/* Swipe reply indicator */}
