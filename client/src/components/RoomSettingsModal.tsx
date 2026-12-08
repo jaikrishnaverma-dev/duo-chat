@@ -6,11 +6,20 @@ import {
   subscribeToPush,
   unsubscribeFromPush,
 } from '../lib/push';
+import {
+  getBiometricCredentialId,
+  isAppLockEnabled,
+  isBiometricAvailable,
+  registerBiometric,
+  removeBiometricCredential,
+  setAppLockEnabled,
+} from '../lib/biometric';
 import { soundEngine } from '../lib/sound';
 import {
   BellIcon,
   CloseIcon,
   CopyIcon,
+  LockIcon,
   TrashIcon,
   VolumeIcon,
   VolumeMuteIcon,
@@ -19,8 +28,10 @@ import {
 interface RoomSettingsModalProps {
   slug: string;
   roomName: string;
+  memberName: string;
   onClose: () => void;
   onDeleteRoom: () => void;
+  onLockNow: () => void;
 }
 
 const HIDE_PREVIEW_KEY = 'duo_hide_push_preview';
@@ -28,8 +39,10 @@ const HIDE_PREVIEW_KEY = 'duo_hide_push_preview';
 export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   slug,
   roomName,
+  memberName,
   onClose,
   onDeleteRoom,
+  onLockNow,
 }) => {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -40,11 +53,18 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   );
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
+  const [appLock, setAppLock] = useState(() => isAppLockEnabled(slug));
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [bioEnabled, setBioEnabled] = useState(() => Boolean(getBiometricCredentialId(slug)));
+  const [bioStatus, setBioStatus] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     getCurrentPushSubscription()
       .then((sub) => setPushSubscribed(Boolean(sub)))
+      .catch(() => undefined);
+    isBiometricAvailable()
+      .then(setBioAvailable)
       .catch(() => undefined);
   }, []);
 
@@ -106,6 +126,29 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
     if (muted && val > 0) {
       setMuted(false);
       soundEngine.setMuted(false);
+    }
+  };
+
+  const toggleAppLock = () => {
+    const next = !appLock;
+    setAppLock(next);
+    setAppLockEnabled(slug, next);
+  };
+
+  const toggleBiometric = async () => {
+    setBioStatus(null);
+    if (bioEnabled) {
+      removeBiometricCredential(slug);
+      setBioEnabled(false);
+      setBioStatus('Fingerprint / Face ID removed.');
+      return;
+    }
+    const res = await registerBiometric(slug, memberName);
+    if (res.ok) {
+      setBioEnabled(true);
+      setBioStatus('Fingerprint / Face ID enabled!');
+    } else {
+      setBioStatus(res.error || 'Could not enable biometric unlock.');
     }
   };
 
@@ -230,6 +273,62 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               className="flex-1 accent-[#7C3AED]"
             />
           </div>
+        </div>
+
+        {/* Privacy Lock */}
+        <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <LockIcon className="w-5 h-5 text-accent shrink-0" />
+              <div>
+                <div className="text-sm font-medium">App privacy lock</div>
+                <div className="text-xs text-stone-500 dark:text-stone-400">
+                  Ask fingerprint or password on return
+                </div>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Enable app privacy lock"
+              checked={appLock}
+              onChange={toggleAppLock}
+              className="w-4 h-4 accent-[#7C3AED]"
+            />
+          </div>
+
+          {appLock && bioAvailable && (
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-stone-200/70 dark:border-white/10">
+              <span className="text-xs text-stone-700 dark:text-stone-300">
+                Fingerprint / Face ID unlock
+              </span>
+              <button
+                type="button"
+                onClick={toggleBiometric}
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold ${
+                  bioEnabled
+                    ? 'bg-emerald-500/20 text-emerald-500'
+                    : 'bg-accent text-white'
+                }`}
+              >
+                {bioEnabled ? 'Enabled' : 'Set up'}
+              </button>
+            </div>
+          )}
+
+          {bioStatus && <p className="text-xs text-stone-600 dark:text-stone-300">{bioStatus}</p>}
+
+          {appLock && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onLockNow();
+              }}
+              className="w-full min-h-[36px] px-3 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 text-xs font-medium"
+            >
+              Lock room now
+            </button>
+          )}
         </div>
 
         {/* Actions */}

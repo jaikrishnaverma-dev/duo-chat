@@ -80,6 +80,7 @@ function CreateRoomScreen({ dark, onToggleTheme, onCreated }: CreateRoomScreenPr
     setLoading(true);
     try {
       const res = await api.createRoom({ roomName, memberName, password });
+      sessionStorage.setItem(`duo_unlocked_${res.room.slug}`, '1');
       onCreated(res.room.slug);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room');
@@ -250,6 +251,7 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
     setJoining(true);
     try {
       await api.joinRoom(slug, { memberName, password });
+      sessionStorage.setItem(`duo_unlocked_${slug}`, '1');
       await loadRoom();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not join room');

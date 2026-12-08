@@ -89,6 +89,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  verifyPassword: (slug: string, password: string) =>
+    apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}/verify-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
   deleteRoom: (slug: string) =>
     apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}`, {
       method: 'DELETE',

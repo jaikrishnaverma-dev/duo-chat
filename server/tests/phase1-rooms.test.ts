@@ -96,6 +96,21 @@ test('Phase 1: create room, 2-member lock, 5-attempt lockout, and room delete', 
   });
   assert.equal(thirdRes.status, 403);
 
+  // 4b. Authenticated member verifies room password for app lock screen
+  const badVerify = await fetch(`${baseUrl}/api/rooms/${slug2}/verify-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+    body: JSON.stringify({ password: 'wrong-password' }),
+  });
+  assert.equal(badVerify.status, 401);
+
+  const okVerify = await fetch(`${baseUrl}/api/rooms/${slug2}/verify-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+    body: JSON.stringify({ password: 'correct-horse-battery' }),
+  });
+  assert.equal(okVerify.status, 200);
+
   // 5. Cleanup both rooms via DELETE
   const del1 = await fetch(`${baseUrl}/api/rooms/${slug}`, {
     method: 'DELETE',

@@ -15,10 +15,12 @@ import {
   saveDraft,
 } from '../lib/offlineQueue';
 import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
+import { isAppLockEnabled } from '../lib/biometric';
 import { isPushSupported, showLocalNotification, subscribeToPush, syncPushIfGranted } from '../lib/push';
 import { soundEngine } from '../lib/sound';
 import { InstallPrompt } from './InstallPrompt';
 import { Lightbox } from './Lightbox';
+import { LockScreen } from './LockScreen';
 import { MessageBubble } from './MessageBubble';
 import { extractMessageMediaItems } from './MessageContent';
 import { RoomSettingsModal } from './RoomSettingsModal';
@@ -76,6 +78,10 @@ export function ChatRoom({
       localStorage.getItem('duo_notif_dismissed') !== '1'
   );
   const [copiedLink, setCopiedLink] = useState(false);
+  const [locked, setLocked] = useState<boolean>(() => {
+    if (!isAppLockEnabled(slug)) return false;
+    return sessionStorage.getItem(`duo_unlocked_${slug}`) !== '1';
+  });
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -104,6 +110,10 @@ export function ChatRoom({
   const shouldScrollToBottomRef = useRef(false);
   const maxServerIdRef = useRef<number>(0);
   const highlightTimerRef = useRef<number | null>(null);
+  const suppressNextLockRef = useRef(false);
+  const leftAtRef = useRef<number | null>(null);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   const partnerNameRef = useRef<string>(initialInfo.partner?.name || initialInfo.room.name);
   partnerNameRef.current = partner?.name || initialInfo.room.name;
 
@@ -206,6 +216,42 @@ export function ChatRoom({
   useEffect(() => {
     const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
     syncPushIfGranted(slug, hidePreview).catch(() => undefined);
+  }, [slug]);
+
+  // Lock screen when user leaves the app and comes back
+  useEffect(() => {
+    const onVisChange = () => {
+      if (!isAppLockEnabled(slug)) return;
+      if (document.visibilityState === 'hidden') {
+        if (!suppressNextLockRef.current) {
+          leftAtRef.current = Date.now();
+        }
+      } else if (document.visibilityState === 'visible') {
+        if (suppressNextLockRef.current) {
+          suppressNextLockRef.current = false;
+          leftAtRef.current = null;
+          return;
+        }
+        if (leftAtRef.current !== null && Date.now() - leftAtRef.current >= 500) {
+          sessionStorage.removeItem(`duo_unlocked_${slug}`);
+          setLocked(true);
+        }
+        leftAtRef.current = null;
+      }
+    };
+    const onWinFocus = () => {
+      if (suppressNextLockRef.current) {
+        window.setTimeout(() => {
+          suppressNextLockRef.current = false;
+        }, 400);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('focus', onWinFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('focus', onWinFocus);
+    };
   }, [slug]);
 
   // Load initial history + offline queue
@@ -342,7 +388,8 @@ export function ChatRoom({
       }
       if (!isOwn && message.type !== 'system') {
         soundEngine.play('receive');
-        const isBackgrounded = document.visibilityState !== 'visible' || !document.hasFocus();
+        const isBackgrounded =
+          lockedRef.current || document.visibilityState !== 'visible' || !document.hasFocus();
         if (isBackgrounded && Notification.permission === 'granted') {
           const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
           let previewBody = message.body;
@@ -370,7 +417,7 @@ export function ChatRoom({
         }
       }
       mergeServerMessages([message]);
-      if (!isOwn && document.visibilityState === 'visible' && nearBottomRef.current) {
+      if (!isOwn && !lockedRef.current && document.visibilityState === 'visible' && nearBottomRef.current) {
         socket.emit('receipt:read', { upToMessageId: message.id });
       }
     });
@@ -481,12 +528,13 @@ export function ChatRoom({
     const syncPresence = () => {
       const sock = socketRef.current;
       if (!sock || !sock.connected) return;
-      const focused = document.visibilityState === 'visible' && document.hasFocus();
+      const focused = !locked && document.visibilityState === 'visible' && document.hasFocus();
       sock.emit('presence', { focused });
       if (focused && nearBottomRef.current) {
         markPartnerMessagesRead(messages);
       }
     };
+    syncPresence();
     window.addEventListener('focus', syncPresence);
     window.addEventListener('blur', syncPresence);
     document.addEventListener('visibilitychange', syncPresence);
@@ -495,7 +543,7 @@ export function ChatRoom({
       window.removeEventListener('blur', syncPresence);
       document.removeEventListener('visibilitychange', syncPresence);
     };
-  }, [messages, markPartnerMessagesRead]);
+  }, [messages, markPartnerMessagesRead, locked]);
 
   // Scroll anchoring after older messages prepend or auto-scroll to bottom
   useLayoutEffect(() => {
@@ -1320,7 +1368,10 @@ export function ChatRoom({
             <button
               type="button"
               disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                suppressNextLockRef.current = true;
+                fileInputRef.current?.click();
+              }}
               aria-label="Attach photo, video, or audio"
               className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 disabled:opacity-40"
             >
@@ -1390,8 +1441,13 @@ export function ChatRoom({
         <RoomSettingsModal
           slug={slug}
           roomName={initialInfo.room.name}
+          memberName={me.name}
           onClose={() => setSettingsOpen(false)}
           onDeleteRoom={handleDeleteRoom}
+          onLockNow={() => {
+            sessionStorage.removeItem(`duo_unlocked_${slug}`);
+            setLocked(true);
+          }}
         />
       )}
 
@@ -1400,6 +1456,18 @@ export function ChatRoom({
           items={mediaItems}
           initialIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}
+        />
+      )}
+
+      {locked && (
+        <LockScreen
+          slug={slug}
+          roomName={initialInfo.room.name}
+          memberName={me.name}
+          onUnlocked={() => {
+            sessionStorage.setItem(`duo_unlocked_${slug}`, '1');
+            setLocked(false);
+          }}
         />
       )}
     </div>

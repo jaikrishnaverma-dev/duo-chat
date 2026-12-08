@@ -340,6 +340,37 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     }
   }));
 
+  router.post(
+    '/:slug/verify-password',
+    requireRoomAuth,
+    joinRoomLimiter,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!password) {
+        res.status(400).json({ error: 'Password is required' });
+        return;
+      }
+
+      const [rows] = await pool.query<RowDataPacket[]>(
+        'SELECT password_hash FROM rooms WHERE id = ? LIMIT 1',
+        [auth.roomId]
+      );
+      if (rows.length === 0) {
+        res.status(404).json({ error: 'Room not found' });
+        return;
+      }
+
+      const valid = await argon2.verify(String(rows[0].password_hash), password);
+      if (!valid) {
+        res.status(401).json({ error: 'Incorrect password' });
+        return;
+      }
+
+      res.json({ ok: true });
+    })
+  );
+
   router.delete('/:slug', requireRoomAuth, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
     await pool.query('DELETE FROM rooms WHERE id = ?', [auth.roomId]);
