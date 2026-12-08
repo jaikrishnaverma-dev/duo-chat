@@ -265,7 +265,7 @@ export function ChatRoom({
     const socket = io({
       withCredentials: true,
       auth: { slug },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionDelay: 600,
       reconnectionDelayMax: 5000,

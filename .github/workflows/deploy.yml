@@ -1,0 +1,97 @@
+name: Deploy Duo to Hostinger
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Prepare deployment bundle
+        run: |
+          mkdir -p bundle/server
+          cp -r client/dist/* bundle/
+          cp deploy/hostinger/.htaccess bundle/.htaccess
+          cp deploy/hostinger/api.php bundle/api.php
+          cp deploy/hostinger/run.sh bundle/run.sh
+          cp deploy/hostinger/watchdog.sh bundle/watchdog.sh
+          cp server/package.json bundle/server/package.json
+          cp -r server/dist bundle/server/dist
+          chmod +x bundle/run.sh bundle/watchdog.sh
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.HOSTINGER_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ secrets.HOSTINGER_SSH_PORT }}" "${{ secrets.HOSTINGER_SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload bundle to duo.apptiva.in
+        env:
+          DEPLOY_DIR: ${{ secrets.HOSTINGER_DEPLOY_DIR }}
+        run: |
+          rsync -az --delete \
+            --exclude='.env' \
+            --exclude='server/.env' \
+            --exclude='server/uploads' \
+            --exclude='server/node_modules' \
+            --exclude='server/duo.pid' \
+            --exclude='server/server.log' \
+            --exclude='default.php' \
+            -e "ssh -i ~/.ssh/id_deploy -p ${{ secrets.HOSTINGER_SSH_PORT }}" \
+            bundle/ "${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }}:${DEPLOY_DIR}/"
+
+      - name: Install production deps, migrate DB, and restart Duo server
+        env:
+          DEPLOY_DIR: ${{ secrets.HOSTINGER_DEPLOY_DIR }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "${{ secrets.HOSTINGER_SSH_PORT }}" \
+            "${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }}" bash -s -- "${DEPLOY_DIR}" <<'EOF'
+          set -euo pipefail
+          export PATH="/opt/alt/alt-nodejs20/root/usr/bin:$PATH"
+          DEPLOY_DIR="$1"
+          cd "${DEPLOY_DIR}/server"
+
+          # Install production server dependencies (only @duo/server)
+          npm install --omit=dev --no-audit --no-fund
+
+          # Run SQL migrations if .env is present
+          if [[ -f "${DEPLOY_DIR}/server/.env" ]]; then
+            set -a
+            source "${DEPLOY_DIR}/server/.env"
+            set +a
+            node -e "import('./dist/db/migrate.js').then(m => m.runMigrations()).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); })"
+          fi
+
+          # Gracefully restart ONLY Duo's Node process (never touch other subdomains)
+          if [[ -f "${DEPLOY_DIR}/server/duo.pid" ]]; then
+            OLD_PID="$(cat "${DEPLOY_DIR}/server/duo.pid" 2>/dev/null || true)"
+            if [[ -n "${OLD_PID}" ]] && kill -0 "${OLD_PID}" 2>/dev/null; then
+              kill "${OLD_PID}" 2>/dev/null || true
+              sleep 1
+              kill -9 "${OLD_PID}" 2>/dev/null || true
+            fi
+            rm -f "${DEPLOY_DIR}/server/duo.pid"
+          fi
+
+          bash "${DEPLOY_DIR}/run.sh"
+          sleep 2
+          curl -fsS --max-time 5 "http://145.79.25.57:5055/api/health"
+          EOF

@@ -1,0 +1,20 @@
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # Proxy REST API and Socket.io requests to Duo Node.js backend via api.php
+  RewriteRule ^api/(.*)$ api.php [L,QSA]
+  RewriteRule ^api$ api.php [L,QSA]
+  RewriteRule ^socket\.io/(.*)$ api.php [L,QSA]
+  RewriteRule ^socket\.io$ api.php [L,QSA]
+
+  # Never cache service worker or manifest
+  <FilesMatch "^(sw\.js|registerSW\.js|manifest\.webmanifest)$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+  </FilesMatch>
+
+  # SPA fallback for /r/:slug and client routes
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule . /index.html [L]
+</IfModule>
