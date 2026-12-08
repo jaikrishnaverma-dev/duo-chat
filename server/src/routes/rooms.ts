@@ -1,0 +1,341 @@
+import { Router, Request, Response } from 'express';
+import argon2 from 'argon2';
+import { nanoid } from 'nanoid';
+import { z } from 'zod';
+import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pool, withTransaction } from '../db/pool.js';
+import { config } from '../config/env.js';
+import {
+  encryptMessageBody,
+  generateDeviceToken,
+  hashToken,
+} from '../utils/crypto.js';
+import {
+  AuthenticatedRequest,
+  clearSessionCookies,
+  extractTokenFromCookies,
+  requireRoomAuth,
+  resolveVerifiedMember,
+  setSessionCookies,
+} from '../middleware/auth.js';
+import { createRoomLimiter, joinRoomLimiter } from '../middleware/rateLimit.js';
+
+const createRoomSchema = z.object({
+  roomName: z.string().trim().min(1, 'Room name is required').max(80),
+  memberName: z.string().trim().min(1, 'Your name is required').max(40),
+  password: z.string().min(4, 'Password must be at least 4 characters').max(128),
+});
+
+const joinRoomSchema = z.object({
+  memberName: z.string().trim().min(1, 'Your name is required').max(40),
+  password: z.string().min(1, 'Password is required').max(128),
+});
+
+const slugParamSchema = z.string().regex(/^[A-Za-z0-9_-]{8,32}$/);
+
+export function createRoomsRouter(onRoomDeleted?: (slug: string) => void): Router {
+  const router = Router();
+
+  router.post('/', createRoomLimiter, async (req: Request, res: Response) => {
+    const parsed = createRoomSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
+      return;
+    }
+
+    const { roomName, memberName, password } = parsed.data;
+    const slug = nanoid(12);
+    const passwordHash = await argon2.hash(password, {
+      type: argon2.argon2id,
+      memoryCost: 19456,
+      timeCost: 2,
+      parallelism: 1,
+    });
+
+    const deviceToken = generateDeviceToken();
+    const deviceTokenHash = hashToken(deviceToken);
+
+    const { roomId, memberId } = await withTransaction(async (conn) => {
+      const [roomRes] = await conn.query<ResultSetHeader>(
+        'INSERT INTO rooms (slug, name, password_hash) VALUES (?, ?, ?)',
+        [slug, roomName, passwordHash]
+      );
+      const createdRoomId = roomRes.insertId;
+
+      const [memberRes] = await conn.query<ResultSetHeader>(
+        'INSERT INTO members (room_id, name, device_token_hash, last_seen_at) VALUES (?, ?, ?, NOW(3))',
+        [createdRoomId, memberName, deviceTokenHash]
+      );
+      const createdMemberId = memberRes.insertId;
+
+      const sysBody = encryptMessageBody(`${memberName} created "${roomName}"`);
+      await conn.query(
+        `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+         VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+        [
+          createdRoomId,
+          createdMemberId,
+          `sys-create-${nanoid(10)}`,
+          sysBody.bodyEnc,
+          sysBody.iv,
+          sysBody.tag,
+        ]
+      );
+
+      return { roomId: createdRoomId, memberId: createdMemberId };
+    });
+
+    setSessionCookies(res, {
+      memberId,
+      roomId,
+      roomSlug: slug,
+      deviceTokenHash,
+    });
+
+    res.status(201).json({
+      room: {
+        id: roomId,
+        slug,
+        name: roomName,
+        memberCount: 1,
+        isFull: false,
+      },
+      member: {
+        id: memberId,
+        name: memberName,
+      },
+      shareUrl: `${config.APP_URL.replace(/\/$/, '')}/r/${slug}`,
+    });
+  });
+
+  router.get('/:slug', async (req: Request, res: Response) => {
+    const slugCheck = slugParamSchema.safeParse(req.params.slug);
+    if (!slugCheck.success) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+    const slug = slugCheck.data;
+
+    const [roomRows] = await pool.query<RowDataPacket[]>(
+      `SELECT r.id, r.slug, r.name, r.created_at,
+              (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
+       FROM rooms r
+       WHERE r.slug = ?
+       LIMIT 1`,
+      [slug]
+    );
+
+    if (roomRows.length === 0) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+
+    const roomRow = roomRows[0];
+    const memberCount = Number(roomRow.memberCount);
+    const token = extractTokenFromCookies(req.cookies, slug);
+    const verified = await resolveVerifiedMember(token, slug);
+
+    if (!verified) {
+      res.json({
+        room: {
+          slug: String(roomRow.slug),
+          name: String(roomRow.name),
+          memberCount,
+          isFull: memberCount >= 2,
+        },
+        isMember: false,
+      });
+      return;
+    }
+
+    const [memberRows] = await pool.query<RowDataPacket[]>(
+      'SELECT id, name, joined_at, last_seen_at FROM members WHERE room_id = ? ORDER BY id ASC',
+      [verified.roomId]
+    );
+
+    const me = memberRows.find((m) => Number(m.id) === verified.memberId);
+    const partner = memberRows.find((m) => Number(m.id) !== verified.memberId) || null;
+
+    res.json({
+      room: {
+        id: Number(roomRow.id),
+        slug: String(roomRow.slug),
+        name: String(roomRow.name),
+        memberCount,
+        isFull: memberCount >= 2,
+        createdAt: roomRow.created_at,
+      },
+      isMember: true,
+      me: me
+        ? { id: Number(me.id), name: String(me.name), joinedAt: me.joined_at }
+        : { id: verified.memberId, name: verified.memberName },
+      partner: partner
+        ? {
+            id: Number(partner.id),
+            name: String(partner.name),
+            joinedAt: partner.joined_at,
+            lastSeenAt: partner.last_seen_at,
+          }
+        : null,
+    });
+  });
+
+  router.post('/:slug/join', joinRoomLimiter, async (req: Request, res: Response) => {
+    const slugCheck = slugParamSchema.safeParse(req.params.slug);
+    if (!slugCheck.success) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+    const slug = slugCheck.data;
+
+    // If already a verified member of this room, return existing session
+    const existingToken = extractTokenFromCookies(req.cookies, slug);
+    const existingMember = await resolveVerifiedMember(existingToken, slug);
+    if (existingMember) {
+      res.json({
+        room: {
+          id: existingMember.roomId,
+          slug: existingMember.roomSlug,
+          name: existingMember.roomName,
+        },
+        member: {
+          id: existingMember.memberId,
+          name: existingMember.memberName,
+        },
+        rejoined: true,
+      });
+      return;
+    }
+
+    const parsed = joinRoomSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
+      return;
+    }
+
+    const { memberName, password } = parsed.data;
+
+    const [roomRows] = await pool.query<RowDataPacket[]>(
+      'SELECT id, slug, name, password_hash FROM rooms WHERE slug = ? LIMIT 1',
+      [slug]
+    );
+    if (roomRows.length === 0) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+
+    const room = roomRows[0];
+    const validPassword = await argon2.verify(String(room.password_hash), password);
+    if (!validPassword) {
+      res.status(401).json({ error: 'Incorrect password' });
+      return;
+    }
+
+    const deviceToken = generateDeviceToken();
+    const deviceTokenHash = hashToken(deviceToken);
+
+    try {
+      const result = await withTransaction(async (conn) => {
+        const [lockedRooms] = await conn.query<RowDataPacket[]>(
+          'SELECT id, slug, name FROM rooms WHERE id = ? FOR UPDATE',
+          [room.id]
+        );
+        if (lockedRooms.length === 0) {
+          const err = new Error('ROOM_NOT_FOUND');
+          throw err;
+        }
+
+        const [countRows] = await conn.query<RowDataPacket[]>(
+          'SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?',
+          [room.id]
+        );
+        const count = Number(countRows[0].cnt);
+        if (count >= 2) {
+          const err = new Error('ROOM_FULL');
+          throw err;
+        }
+
+        const [memberRes] = await conn.query<ResultSetHeader>(
+          'INSERT INTO members (room_id, name, device_token_hash, last_seen_at) VALUES (?, ?, ?, NOW(3))',
+          [room.id, memberName, deviceTokenHash]
+        );
+        const memberId = memberRes.insertId;
+
+        const sysBody = encryptMessageBody(`${memberName} joined the room`);
+        await conn.query(
+          `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+           VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+          [
+            room.id,
+            memberId,
+            `sys-join-${nanoid(10)}`,
+            sysBody.bodyEnc,
+            sysBody.iv,
+            sysBody.tag,
+          ]
+        );
+
+        return {
+          roomId: Number(room.id),
+          roomSlug: String(room.slug),
+          roomName: String(room.name),
+          memberId,
+          memberCount: count + 1,
+        };
+      });
+
+      setSessionCookies(res, {
+        memberId: result.memberId,
+        roomId: result.roomId,
+        roomSlug: result.roomSlug,
+        deviceTokenHash,
+      });
+
+      res.status(200).json({
+        room: {
+          id: result.roomId,
+          slug: result.roomSlug,
+          name: result.roomName,
+          memberCount: result.memberCount,
+          isFull: result.memberCount >= 2,
+        },
+        member: {
+          id: result.memberId,
+          name: memberName,
+        },
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ROOM_FULL') {
+        res.status(403).json({
+          error: 'This room is full. Only 2 people can join a Duo room.',
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === 'ROOM_NOT_FOUND') {
+        res.status(404).json({ error: 'Room not found' });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.delete('/:slug', requireRoomAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const auth = req.auth!;
+    await pool.query('DELETE FROM rooms WHERE id = ?', [auth.roomId]);
+
+    // Remove uploaded media directory for this room if present
+    const roomUploadDir = path.join(config.uploadDirResolved, String(auth.roomId));
+    await fs.rm(roomUploadDir, { recursive: true, force: true }).catch(() => undefined);
+
+    clearSessionCookies(res, auth.roomSlug);
+    if (onRoomDeleted) {
+      onRoomDeleted(auth.roomSlug);
+    }
+
+    res.json({ ok: true, deletedSlug: auth.roomSlug });
+  });
+
+  return router;
+}

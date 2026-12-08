@@ -1,0 +1,90 @@
+import express, { NextFunction, Request, Response } from 'express';
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import helmet from 'helmet';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config } from './config/env.js';
+import { apiLimiter } from './middleware/rateLimit.js';
+import { createRoomsRouter } from './routes/rooms.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface CreateAppOptions {
+  onRoomDeleted?: (slug: string) => void;
+}
+
+export function createApp(options: CreateAppOptions = {}): express.Express {
+  const app = express();
+
+  if (config.isProd) {
+    app.set('trust proxy', 1);
+  }
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:', 'http:'],
+          mediaSrc: ["'self'", 'blob:', 'https:', 'http:'],
+          frameSrc: ["'self'", 'https://www.youtube-nocookie.com', 'https://www.youtube.com'],
+          connectSrc: ["'self'", 'ws:', 'wss:'],
+          workerSrc: ["'self'", 'blob:'],
+          manifestSrc: ["'self'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+    })
+  );
+
+  const allowedOrigins = config.CLIENT_ORIGIN.split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.includes(origin)) {
+          callback(null, true);
+        } else {
+          callback(new Error('CORS origin denied'));
+        }
+      },
+      credentials: true,
+    })
+  );
+
+  app.use(express.json({ limit: '256kb' }));
+  app.use(cookieParser());
+  app.use('/api', apiLimiter);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'duo' });
+  });
+
+  app.use('/api/rooms', createRoomsRouter(options.onRoomDeleted));
+
+  // Serve built client in production if present
+  const clientDist = path.resolve(__dirname, '../../client/dist');
+  if (fs.existsSync(clientDist)) {
+    app.use(express.static(clientDist));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(clientDist, 'index.html'));
+    });
+  }
+
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[error]', err.message);
+    res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}

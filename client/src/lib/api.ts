@@ -1,0 +1,94 @@
+export interface RoomInfoResponse {
+  room: {
+    id?: number;
+    slug: string;
+    name: string;
+    memberCount: number;
+    isFull: boolean;
+    createdAt?: string;
+  };
+  isMember: boolean;
+  me?: {
+    id: number;
+    name: string;
+    joinedAt?: string;
+  };
+  partner?: {
+    id: number;
+    name: string;
+    joinedAt?: string;
+    lastSeenAt?: string | null;
+  } | null;
+}
+
+export interface CreateRoomResult {
+  room: {
+    id: number;
+    slug: string;
+    name: string;
+    memberCount: number;
+    isFull: boolean;
+  };
+  member: {
+    id: number;
+    name: string;
+  };
+  shareUrl: string;
+}
+
+export interface JoinRoomResult {
+  room: {
+    id: number;
+    slug: string;
+    name: string;
+    memberCount?: number;
+    isFull?: boolean;
+  };
+  member: {
+    id: number;
+    name: string;
+  };
+  rejoined?: boolean;
+}
+
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers || {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+export const api = {
+  createRoom: (payload: { roomName: string; memberName: string; password: string }) =>
+    apiFetch<CreateRoomResult>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getRoom: (slug: string) => apiFetch<RoomInfoResponse>(`/api/rooms/${encodeURIComponent(slug)}`),
+
+  joinRoom: (slug: string, payload: { memberName: string; password: string }) =>
+    apiFetch<JoinRoomResult>(`/api/rooms/${encodeURIComponent(slug)}/join`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteRoom: (slug: string) =>
+    apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}`, {
+      method: 'DELETE',
+    }),
+};
