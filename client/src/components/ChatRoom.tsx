@@ -71,6 +71,11 @@ export function ChatRoom({
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [pendingMedia, setPendingMedia] = useState<{
+    file: File;
+    previewUrl: string;
+    mediaType: 'image' | 'video' | 'audio';
+  } | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
 
@@ -546,6 +551,18 @@ export function ChatRoom({
 
   const handleSend = () => {
     const trimmed = draft.trim();
+
+    if (pendingMedia) {
+      stopTypingImmediately();
+      const mediaToSend = pendingMedia;
+      setPendingMedia(null);
+      setDraft('');
+      sendMediaFile(mediaToSend.file, trimmed || undefined).finally(() => {
+        URL.revokeObjectURL(mediaToSend.previewUrl);
+      });
+      return;
+    }
+
     if (!trimmed) return;
     stopTypingImmediately();
 
@@ -609,7 +626,73 @@ export function ChatRoom({
     navigator.vibrate?.(10);
   };
 
-  const sendMediaFile = async (file: File) => {
+  const clearPendingMedia = () => {
+    setPendingMedia((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  };
+
+  const stageMediaFile = (file: File) => {
+    setUploadError(null);
+    const mime = file.type.toLowerCase();
+    const mediaType: 'image' | 'video' | 'audio' = mime.startsWith('image/')
+      ? 'image'
+      : mime.startsWith('video/')
+        ? 'video'
+        : 'audio';
+
+    setEditTarget(null);
+    setPendingMedia((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return {
+        file,
+        previewUrl: URL.createObjectURL(file),
+        mediaType,
+      };
+    });
+    textareaRef.current?.focus();
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const mediaFiles: File[] = [];
+
+    for (const item of items) {
+      if (
+        item.kind === 'file' &&
+        (item.type.startsWith('image/') || item.type.startsWith('video/'))
+      ) {
+        const f = item.getAsFile();
+        if (f) mediaFiles.push(f);
+      }
+    }
+
+    if (mediaFiles.length === 0 && e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (f.type.startsWith('image/') || f.type.startsWith('video/')) {
+          mediaFiles.push(f);
+        }
+      }
+    }
+
+    if (mediaFiles.length === 0) return;
+
+    // Prefer animated GIF if the clipboard offers both GIF and PNG representations
+    const chosen =
+      mediaFiles.find((f) => f.type.toLowerCase() === 'image/gif') || mediaFiles[0];
+
+    e.preventDefault();
+    const ext = chosen.type.split('/')[1]?.split(';')[0] || 'png';
+    const namedFile =
+      chosen.name && chosen.name !== 'image.png'
+        ? chosen
+        : new File([chosen], `pasted-${Date.now()}.${ext}`, { type: chosen.type });
+
+    stageMediaFile(namedFile);
+  };
+
+  const sendMediaFile = async (file: File, caption?: string) => {
     setUploadError(null);
     setUploading(true);
     try {
@@ -622,6 +705,7 @@ export function ChatRoom({
         mimeType: uploaded.mimeType,
         size: uploaded.size,
         filename: uploaded.filename,
+        ...(caption ? { caption } : {}),
       };
       const bodyStr = JSON.stringify(payload);
       const clientId = makeClientId();
@@ -1041,9 +1125,55 @@ export function ChatRoom({
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = '';
-            if (file) sendMediaFile(file);
+            if (file) stageMediaFile(file);
           }}
         />
+
+        {pendingMedia && !recording && (
+          <div className="mb-2 p-2 rounded-2xl bg-stone-100 dark:bg-surface-elevated border border-stone-200/80 dark:border-white/10 flex items-center gap-3">
+            {pendingMedia.mediaType === 'image' ? (
+              <div className="relative shrink-0">
+                <img
+                  src={pendingMedia.previewUrl}
+                  alt={pendingMedia.file.name}
+                  className="w-16 h-16 rounded-xl object-cover bg-black/20"
+                />
+                {pendingMedia.file.type.toLowerCase() === 'image/gif' && (
+                  <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white leading-none">
+                    GIF
+                  </span>
+                )}
+              </div>
+            ) : pendingMedia.mediaType === 'video' ? (
+              <video
+                src={pendingMedia.previewUrl}
+                muted
+                playsInline
+                className="w-16 h-16 rounded-xl object-cover bg-black shrink-0"
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
+                <MicIcon className="w-5 h-5" />
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold truncate">{pendingMedia.file.name}</div>
+              <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                {(pendingMedia.file.size / 1024).toFixed(0)} KB · Ready to send
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={clearPendingMedia}
+              aria-label="Remove attachment preview"
+              className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-stone-500 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {recording ? (
           <div className="flex items-center justify-between gap-2 min-h-[44px] px-2">
@@ -1090,10 +1220,12 @@ export function ChatRoom({
                 emitTypingActivity();
               }}
               onBlur={stopTypingImmediately}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.key === 'Escape' && (editTarget || replyTarget)) {
+                if (e.key === 'Escape' && (editTarget || replyTarget || pendingMedia)) {
                   setEditTarget(null);
                   setReplyTarget(null);
+                  clearPendingMedia();
                   return;
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice) {
@@ -1101,12 +1233,20 @@ export function ChatRoom({
                   handleSend();
                 }
               }}
-              placeholder={uploading ? 'Uploading...' : editTarget ? 'Edit message' : 'Message'}
+              placeholder={
+                uploading
+                  ? 'Uploading...'
+                  : pendingMedia
+                    ? 'Add a caption (optional)...'
+                    : editTarget
+                      ? 'Edit message'
+                      : 'Message'
+              }
               aria-label="Message input"
               className="flex-1 resize-none min-h-[44px] max-h-[128px] px-4 py-2.5 rounded-3xl bg-stone-100 dark:bg-surface-elevated text-[16px] leading-snug focus:outline-none focus:ring-2 focus:ring-accent/50"
             />
 
-            {draft.trim().length > 0 ? (
+            {draft.trim().length > 0 || pendingMedia ? (
               <button
                 type="button"
                 onClick={handleSend}
