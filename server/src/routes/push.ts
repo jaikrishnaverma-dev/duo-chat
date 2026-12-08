@@ -4,6 +4,7 @@ import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireRoomAuth } from '../middleware/auth.js';
 import { isPushEnabled } from '../services/push.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 const subscribeSchema = z.object({
   roomSlug: z.string().optional(),
@@ -37,66 +38,78 @@ export function createPushRouter(): Router {
     });
   });
 
-  router.post('/subscribe', requireRoomAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const auth = req.auth!;
-    const parsed = subscribeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid push subscription payload' });
-      return;
-    }
+  router.post(
+    '/subscribe',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const parsed = subscribeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid push subscription payload' });
+        return;
+      }
 
-    const { subscription, hidePreview } = parsed.data;
-    await pool.query(
-      `INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth, hide_preview)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         member_id = VALUES(member_id),
-         p256dh = VALUES(p256dh),
-         auth = VALUES(auth),
-         hide_preview = VALUES(hide_preview)`,
-      [
+      const { subscription, hidePreview } = parsed.data;
+      await pool.query(
+        `INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth, hide_preview)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           member_id = VALUES(member_id),
+           p256dh = VALUES(p256dh),
+           auth = VALUES(auth),
+           hide_preview = VALUES(hide_preview)`,
+        [
+          auth.memberId,
+          subscription.endpoint,
+          subscription.keys.p256dh,
+          subscription.keys.auth,
+          hidePreview ? 1 : 0,
+        ]
+      );
+
+      res.status(201).json({ ok: true, hidePreview });
+    })
+  );
+
+  router.patch(
+    '/preferences',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const parsed = prefsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid preferences payload' });
+        return;
+      }
+
+      await pool.query('UPDATE push_subscriptions SET hide_preview = ? WHERE member_id = ?', [
+        parsed.data.hidePreview ? 1 : 0,
         auth.memberId,
-        subscription.endpoint,
-        subscription.keys.p256dh,
-        subscription.keys.auth,
-        hidePreview ? 1 : 0,
-      ]
-    );
+      ]);
 
-    res.status(201).json({ ok: true, hidePreview });
-  });
+      res.json({ ok: true, hidePreview: parsed.data.hidePreview });
+    })
+  );
 
-  router.patch('/preferences', requireRoomAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const auth = req.auth!;
-    const parsed = prefsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid preferences payload' });
-      return;
-    }
+  router.delete(
+    '/subscribe',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const parsed = unsubscribeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid unsubscribe payload' });
+        return;
+      }
 
-    await pool.query('UPDATE push_subscriptions SET hide_preview = ? WHERE member_id = ?', [
-      parsed.data.hidePreview ? 1 : 0,
-      auth.memberId,
-    ]);
+      await pool.query('DELETE FROM push_subscriptions WHERE member_id = ? AND endpoint = ?', [
+        auth.memberId,
+        parsed.data.endpoint,
+      ]);
 
-    res.json({ ok: true, hidePreview: parsed.data.hidePreview });
-  });
-
-  router.delete('/subscribe', requireRoomAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const auth = req.auth!;
-    const parsed = unsubscribeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid unsubscribe payload' });
-      return;
-    }
-
-    await pool.query('DELETE FROM push_subscriptions WHERE member_id = ? AND endpoint = ?', [
-      auth.memberId,
-      parsed.data.endpoint,
-    ]);
-
-    res.json({ ok: true });
-  });
+      res.json({ ok: true });
+    })
+  );
 
   return router;
 }

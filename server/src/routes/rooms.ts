@@ -12,6 +12,7 @@ import {
   generateDeviceToken,
   hashToken,
 } from '../utils/crypto.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   AuthenticatedRequest,
   clearSessionCookies,
@@ -47,7 +48,7 @@ export interface RoomsRouterHooks {
 export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
   const router = Router();
 
-  router.post('/', createRoomLimiter, async (req: Request, res: Response) => {
+  router.post('/', createRoomLimiter, asyncHandler(async (req: Request, res: Response) => {
     const parsed = createRoomSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
@@ -117,9 +118,9 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       },
       shareUrl: `${config.APP_URL.replace(/\/$/, '')}/r/${slug}`,
     });
-  });
+  }));
 
-  router.get('/:slug', async (req: Request, res: Response) => {
+  router.get('/:slug', asyncHandler(async (req: Request, res: Response) => {
     const slugCheck = slugParamSchema.safeParse(req.params.slug);
     if (!slugCheck.success) {
       res.status(404).json({ error: 'Room not found' });
@@ -189,9 +190,9 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           }
         : null,
     });
-  });
+  }));
 
-  router.post('/:slug/join', joinRoomLimiter, async (req: Request, res: Response) => {
+  router.post('/:slug/join', joinRoomLimiter, asyncHandler(async (req: Request, res: Response) => {
     const slugCheck = slugParamSchema.safeParse(req.params.slug);
     if (!slugCheck.success) {
       res.status(404).json({ error: 'Room not found' });
@@ -337,9 +338,9 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       }
       throw err;
     }
-  });
+  }));
 
-  router.delete('/:slug', requireRoomAuth, async (req: AuthenticatedRequest, res: Response) => {
+  router.delete('/:slug', requireRoomAuth, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
     await pool.query('DELETE FROM rooms WHERE id = ?', [auth.roomId]);
 
@@ -353,7 +354,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     }
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
-  });
+  }));
 
   return router;
 }

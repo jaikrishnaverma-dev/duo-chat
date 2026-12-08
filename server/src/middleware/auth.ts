@@ -121,22 +121,26 @@ export async function requireRoomAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const slug =
-    typeof req.params.slug === 'string'
-      ? req.params.slug
-      : typeof req.body?.roomSlug === 'string'
-        ? req.body.roomSlug
-        : typeof req.headers['x-room-slug'] === 'string'
-          ? req.headers['x-room-slug']
-          : undefined;
+  try {
+    const slug =
+      typeof req.params.slug === 'string'
+        ? req.params.slug
+        : typeof req.body?.roomSlug === 'string'
+          ? req.body.roomSlug
+          : typeof req.headers['x-room-slug'] === 'string'
+            ? req.headers['x-room-slug']
+            : undefined;
 
-  const token = extractTokenFromCookies(req.cookies, slug);
-  const verified = await resolveVerifiedMember(token, slug);
-  if (!verified) {
-    res.status(401).json({ error: 'Authentication required for this room' });
-    return;
+    const token = extractTokenFromCookies(req.cookies, slug);
+    const verified = await resolveVerifiedMember(token, slug);
+    if (!verified) {
+      res.status(401).json({ error: 'Authentication required for this room' });
+      return;
+    }
+
+    req.auth = verified;
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  req.auth = verified;
-  next();
 }

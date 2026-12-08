@@ -7,6 +7,7 @@ import { nanoid } from 'nanoid';
 import sharp from 'sharp';
 import { config } from '../config/env.js';
 import { AuthenticatedRequest, requireRoomAuth } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 const ALLOWED_MIME_EXT: Record<string, { ext: string; mediaType: 'image' | 'video' | 'audio' }> = {
   'image/jpeg': { ext: '.jpg', mediaType: 'image' },
@@ -94,7 +95,7 @@ export function createUploadsRouter(): Router {
         next();
       });
     },
-    async (req: AuthenticatedRequest, res: Response) => {
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const auth = req.auth!;
       const file = req.file;
       if (!file) {
@@ -131,7 +132,7 @@ export function createUploadsRouter(): Router {
         size: file.size,
         filename: file.originalname.slice(0, 120),
       });
-    }
+    })
   );
 
   router.get('/media/:filename', requireRoomAuth, (req: AuthenticatedRequest, res: Response) => {

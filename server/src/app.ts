@@ -20,6 +20,7 @@ export interface CreateAppOptions {
 
 export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
+  app.disable('x-powered-by');
 
   if (config.isProd) {
     app.set('trust proxy', 1);
@@ -27,6 +28,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
   app.use(
     helmet({
+      referrerPolicy: { policy: 'no-referrer' },
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
@@ -44,6 +46,19 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     })
   );
 
+  // Privacy-safe request logger (omits tokens, bodies, and query parameters)
+  if (config.NODE_ENV !== 'test') {
+    app.use((req, res, next) => {
+      const start = Date.now();
+      res.on('finish', () => {
+        const ms = Date.now() - start;
+        const cleanPath = req.originalUrl.split('?')[0];
+        console.log(`[http] ${req.method} ${cleanPath} ${res.statusCode} ${ms}ms`);
+      });
+      next();
+    });
+  }
+
   const allowedOrigins = config.CLIENT_ORIGIN.split(',')
     .map((s) => s.trim())
     .filter(Boolean);
@@ -54,7 +69,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         if (!origin || allowedOrigins.includes(origin)) {
           callback(null, true);
         } else {
-          callback(new Error('CORS origin denied'));
+          callback(new Error('CORS_DENIED'));
         }
       },
       credentials: true,
@@ -87,7 +102,15 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     });
   }
 
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (err.message === 'CORS_DENIED') {
+      res.status(403).json({ error: 'Origin not allowed' });
+      return;
+    }
+    if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
+      res.status(400).json({ error: 'Malformed JSON body' });
+      return;
+    }
     console.error('[error]', err.message);
     res.status(500).json({ error: 'Internal server error' });
   });
