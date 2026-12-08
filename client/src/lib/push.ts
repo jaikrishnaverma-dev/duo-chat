@@ -73,6 +73,42 @@ export async function subscribeToPush(
   return { ok: true };
 }
 
+/**
+ * If the user has already granted Notification permission on this device/PWA,
+ * automatically register/re-associate their push subscription with the current room member.
+ */
+export async function syncPushIfGranted(roomSlug: string, hidePreview: boolean): Promise<boolean> {
+  if (!isPushSupported()) return false;
+  if (Notification.permission !== 'granted') return false;
+  try {
+    const res = await subscribeToPush(roomSlug, hidePreview);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function showLocalNotification(params: {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+}): Promise<void> {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification(params.title, {
+      body: params.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: params.tag,
+      data: { url: params.url },
+    });
+  } catch {
+    // ignore if browser blocks local notification
+  }
+}
+
 export async function unsubscribeFromPush(roomSlug: string): Promise<void> {
   const sub = await getCurrentPushSubscription();
   if (!sub) return;

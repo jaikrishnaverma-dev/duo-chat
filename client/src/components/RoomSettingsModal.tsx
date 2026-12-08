@@ -34,6 +34,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
+  const [testStatus, setTestStatus] = useState<string | null>(null);
   const [hidePreview, setHidePreview] = useState(
     () => localStorage.getItem(HIDE_PREVIEW_KEY) === '1'
   );
@@ -62,6 +63,20 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           setPushError(res.error || 'Could not enable notifications');
         }
       }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushError(null);
+    setTestStatus(null);
+    setPushBusy(true);
+    try {
+      await api.testPush(slug);
+      setTestStatus('Test notification sent!');
+    } catch (err) {
+      setPushError(err instanceof Error ? err.message : 'Test failed');
     } finally {
       setPushBusy(false);
     }
@@ -167,9 +182,19 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             />
           </label>
 
-          {pushError && (
-            <p className="text-xs text-red-500">{pushError}</p>
+          {pushSubscribed && (
+            <button
+              type="button"
+              disabled={pushBusy}
+              onClick={handleTestPush}
+              className="w-full min-h-[38px] px-3 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 text-xs font-medium"
+            >
+              Send test notification
+            </button>
           )}
+
+          {testStatus && <p className="text-xs text-emerald-500">{testStatus}</p>}
+          {pushError && <p className="text-xs text-red-500">{pushError}</p>}
         </div>
 
         {/* In-app sounds */}

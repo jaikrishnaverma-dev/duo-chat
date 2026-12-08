@@ -58,6 +58,7 @@ export type OnPushTrigger = (params: {
   roomId: number;
   roomSlug: string;
   roomName: string;
+  messageId: number;
   senderId: number;
   senderName: string;
   recipientId: number;
@@ -288,6 +289,7 @@ export function setupSocketServer(
               roomId: auth.roomId,
               roomSlug: auth.roomSlug,
               roomName: auth.roomName,
+              messageId: message.id,
               senderId: auth.memberId,
               senderName: auth.memberName,
               recipientId: partnerId,

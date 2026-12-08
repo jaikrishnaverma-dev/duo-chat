@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireRoomAuth } from '../middleware/auth.js';
-import { isPushEnabled } from '../services/push.js';
+import { isPushEnabled, sendTestPushToMember } from '../services/push.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const subscribeSchema = z.object({
@@ -108,6 +108,29 @@ export function createPushRouter(): Router {
       ]);
 
       res.json({ ok: true });
+    })
+  );
+
+  router.post(
+    '/test',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const result = await sendTestPushToMember({
+        memberId: auth.memberId,
+        roomSlug: auth.roomSlug,
+        roomName: auth.roomName,
+      });
+      if (result.sent === 0) {
+        res.status(400).json({
+          error:
+            result.failed > 0
+              ? 'Push delivery failed on the server. Try disabling and re-enabling notifications.'
+              : 'No active push subscription found for this device.',
+        });
+        return;
+      }
+      res.json({ ok: true, sent: result.sent });
     })
   );
 

@@ -32,10 +32,57 @@ function summarizePushBody(body: string, type: string): string {
   return body.length > 120 ? `${body.slice(0, 117)}...` : body;
 }
 
+async function dispatchToSubscriptions(
+  subs: RowDataPacket[],
+  buildPayload: (hidePreview: boolean) => string
+): Promise<{ sent: number; failed: number }> {
+  let sent = 0;
+  let failed = 0;
+
+  await Promise.all(
+    subs.map(async (sub) => {
+      const hidePreview = Boolean(sub.hide_preview);
+      const payload = buildPayload(hidePreview);
+
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: String(sub.endpoint),
+            keys: {
+              p256dh: String(sub.p256dh),
+              auth: String(sub.auth),
+            },
+          },
+          payload,
+          { TTL: 86400 }
+        );
+        sent += 1;
+      } catch (err: unknown) {
+        failed += 1;
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? Number((err as { statusCode: number }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          await pool
+            .query('DELETE FROM push_subscriptions WHERE id = ?', [sub.id])
+            .catch(() => undefined);
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[push] send failed (status=${statusCode}): ${msg}`);
+        }
+      }
+    })
+  );
+
+  return { sent, failed };
+}
+
 export async function sendPushToMember(params: {
   roomId: number;
   roomSlug: string;
   roomName: string;
+  messageId?: number;
   senderId: number;
   senderName: string;
   recipientId: number;
@@ -52,41 +99,41 @@ export async function sendPushToMember(params: {
   if (subs.length === 0) return;
 
   const previewText = summarizePushBody(params.body, params.type);
+  const tag = params.messageId ? `duo-msg-${params.messageId}` : `duo-${params.roomSlug}`;
 
-  await Promise.all(
-    subs.map(async (sub) => {
-      const hidePreview = Boolean(sub.hide_preview);
-      const payload = JSON.stringify({
-        title: hidePreview ? params.roomName : params.senderName,
-        body: hidePreview ? 'New message 💌' : previewText,
-        url: `/r/${params.roomSlug}`,
-        tag: `duo-${params.roomSlug}`,
-        vibrate: [120, 60, 120],
-      });
+  await dispatchToSubscriptions(subs, (hidePreview) =>
+    JSON.stringify({
+      title: hidePreview ? params.roomName : params.senderName,
+      body: hidePreview ? 'New message 💌' : previewText,
+      url: `/r/${params.roomSlug}`,
+      tag,
+      vibrate: [120, 60, 120],
+    })
+  );
+}
 
-      try {
-        await webpush.sendNotification(
-          {
-            endpoint: String(sub.endpoint),
-            keys: {
-              p256dh: String(sub.p256dh),
-              auth: String(sub.auth),
-            },
-          },
-          payload,
-          { TTL: 86400 }
-        );
-      } catch (err: unknown) {
-        const statusCode =
-          typeof err === 'object' && err !== null && 'statusCode' in err
-            ? Number((err as { statusCode: number }).statusCode)
-            : 0;
-        if (statusCode === 404 || statusCode === 410) {
-          await pool
-            .query('DELETE FROM push_subscriptions WHERE id = ?', [sub.id])
-            .catch(() => undefined);
-        }
-      }
+export async function sendTestPushToMember(params: {
+  memberId: number;
+  roomSlug: string;
+  roomName: string;
+}): Promise<{ sent: number; failed: number }> {
+  if (!vapidConfigured) {
+    return { sent: 0, failed: 0 };
+  }
+  const [subs] = await pool.query<RowDataPacket[]>(
+    'SELECT id, endpoint, p256dh, auth, hide_preview FROM push_subscriptions WHERE member_id = ?',
+    [params.memberId]
+  );
+  if (subs.length === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  return dispatchToSubscriptions(subs, (hidePreview) =>
+    JSON.stringify({
+      title: params.roomName,
+      body: hidePreview ? 'New message 💌' : 'Notifications are working! 💌',
+      url: `/r/${params.roomSlug}`,
+      tag: `duo-test-${params.roomSlug}`,
+      vibrate: [120, 60, 120],
     })
   );
 }

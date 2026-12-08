@@ -15,6 +15,7 @@ import {
   saveDraft,
 } from '../lib/offlineQueue';
 import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
+import { isPushSupported, showLocalNotification, subscribeToPush, syncPushIfGranted } from '../lib/push';
 import { soundEngine } from '../lib/sound';
 import { InstallPrompt } from './InstallPrompt';
 import { Lightbox } from './Lightbox';
@@ -22,6 +23,7 @@ import { MessageBubble } from './MessageBubble';
 import { extractMessageMediaItems } from './MessageContent';
 import { RoomSettingsModal } from './RoomSettingsModal';
 import {
+  BellIcon,
   ChevronDownIcon,
   CloseIcon,
   CopyIcon,
@@ -67,6 +69,12 @@ export function ChatRoom({
   const [unreadCount, setUnreadCount] = useState(0);
   const [nearBottom, setNearBottom] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showNotifPrompt, setShowNotifPrompt] = useState(
+    () =>
+      isPushSupported() &&
+      Notification.permission === 'default' &&
+      localStorage.getItem('duo_notif_dismissed') !== '1'
+  );
   const [copiedLink, setCopiedLink] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -96,6 +104,8 @@ export function ChatRoom({
   const shouldScrollToBottomRef = useRef(false);
   const maxServerIdRef = useRef<number>(0);
   const highlightTimerRef = useRef<number | null>(null);
+  const partnerNameRef = useRef<string>(initialInfo.partner?.name || initialInfo.room.name);
+  partnerNameRef.current = partner?.name || initialInfo.room.name;
 
   // Typing throttle/debounce timers
   const lastTypingSentRef = useRef<number>(0);
@@ -191,6 +201,12 @@ export function ChatRoom({
     },
     [me.id]
   );
+
+  // Auto-sync push subscription for this room if notification permission is already granted
+  useEffect(() => {
+    const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
+    syncPushIfGranted(slug, hidePreview).catch(() => undefined);
+  }, [slug]);
 
   // Load initial history + offline queue
   useEffect(() => {
@@ -326,6 +342,32 @@ export function ChatRoom({
       }
       if (!isOwn && message.type !== 'system') {
         soundEngine.play('receive');
+        const isBackgrounded = document.visibilityState !== 'visible' || !document.hasFocus();
+        if (isBackgrounded && Notification.permission === 'granted') {
+          const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
+          let previewBody = message.body;
+          if (message.type === 'media') {
+            try {
+              const p = JSON.parse(message.body) as { mediaType?: string };
+              previewBody =
+                p.mediaType === 'image'
+                  ? 'Sent a photo'
+                  : p.mediaType === 'video'
+                    ? 'Sent a video'
+                    : p.mediaType === 'audio'
+                      ? 'Sent a voice note'
+                      : 'Sent media';
+            } catch {
+              previewBody = 'Sent media';
+            }
+          }
+          showLocalNotification({
+            title: hidePreview ? initialInfo.room.name : partnerNameRef.current,
+            body: hidePreview ? 'New message 💌' : previewBody,
+            url: `/r/${slug}`,
+            tag: `duo-msg-${message.id}`,
+          }).catch(() => undefined);
+        }
       }
       mergeServerMessages([message]);
       if (!isOwn && document.visibilityState === 'visible' && nearBottomRef.current) {
@@ -965,6 +1007,41 @@ export function ChatRoom({
       </header>
 
       <InstallPrompt />
+
+      {showNotifPrompt && (
+        <div className="mx-3 mt-2 px-3.5 py-2.5 rounded-2xl bg-accent/12 border border-accent/30 flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <BellIcon className="w-4 h-4 text-accent shrink-0" />
+            <span className="font-medium truncate">Turn on notifications for new messages</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
+                const res = await subscribeToPush(slug, hidePreview);
+                if (res.ok || Notification.permission !== 'default') {
+                  setShowNotifPrompt(false);
+                }
+              }}
+              className="min-h-[34px] px-3 rounded-xl bg-accent text-white font-semibold"
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss notification prompt"
+              onClick={() => {
+                localStorage.setItem('duo_notif_dismissed', '1');
+                setShowNotifPrompt(false);
+              }}
+              className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-stone-500 hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Message List with WhatsApp-style doodle wallpaper */}
       <div className="relative flex-1 overflow-hidden flex flex-col">

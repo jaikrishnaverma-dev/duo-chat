@@ -147,4 +147,10 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify({ roomSlug, endpoint }),
     }),
+
+  testPush: (roomSlug: string) =>
+    apiFetch<{ ok: boolean; sent: number }>('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify({ roomSlug }),
+    }),
 };
