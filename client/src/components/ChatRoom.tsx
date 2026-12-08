@@ -702,6 +702,8 @@ export function ChatRoom({
         mediaType: uploaded.mediaType,
         url: uploaded.url,
         thumbUrl: uploaded.thumbUrl,
+        width: uploaded.width,
+        height: uploaded.height,
         mimeType: uploaded.mimeType,
         size: uploaded.size,
         filename: uploaded.filename,
@@ -1135,11 +1137,11 @@ export function ChatRoom({
         {pendingMedia && !recording && (
           <div className="mb-2 p-2 rounded-2xl bg-stone-100 dark:bg-surface-elevated border border-stone-200/80 dark:border-white/10 flex items-center gap-3">
             {pendingMedia.mediaType === 'image' ? (
-              <div className="relative shrink-0">
+              <div className="relative shrink-0 rounded-xl overflow-hidden bg-black/15">
                 <img
                   src={pendingMedia.previewUrl}
                   alt={pendingMedia.file.name}
-                  className="w-16 h-16 rounded-xl object-cover bg-black/20"
+                  className="block max-w-[96px] max-h-20 w-auto h-auto object-contain"
                 />
                 {pendingMedia.file.type.toLowerCase() === 'image/gif' && (
                   <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white leading-none">

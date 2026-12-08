@@ -81,6 +81,8 @@ export const MessageContent: React.FC<MessageContentProps> = ({
             src={payload.thumbUrl || payload.url}
             fullSrc={payload.url}
             alt={payload.filename || 'Shared photo'}
+            initialWidth={payload.width}
+            initialHeight={payload.height}
             isOwn={isOwn}
             onOpen={() => onOpenLightbox(payload!.url)}
           />
@@ -184,16 +186,23 @@ function InlineImage({
   src,
   fullSrc,
   alt,
+  initialWidth,
+  initialHeight,
   isOwn,
   onOpen,
 }: {
   src: string;
   fullSrc: string;
   alt: string;
+  initialWidth?: number;
+  initialHeight?: number;
   isOwn: boolean;
   onOpen: () => void;
 }) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    initialWidth && initialHeight ? { w: initialWidth, h: initialHeight } : null
+  );
 
   if (status === 'error') {
     return <PlainLink href={fullSrc} isOwn={isOwn} />;
@@ -204,7 +213,14 @@ function InlineImage({
       type="button"
       onClick={onOpen}
       aria-label="Open image in full screen"
-      className="block relative w-full min-w-[200px] max-w-[280px] aspect-[4/3] rounded-xl overflow-hidden bg-black/15 dark:bg-black/30 focus:outline-none focus:ring-2 focus:ring-white/60"
+      style={
+        status === 'loading'
+          ? { aspectRatio: dims ? `${dims.w} / ${dims.h}` : '4 / 3' }
+          : undefined
+      }
+      className={`block relative max-w-[280px] rounded-xl overflow-hidden bg-black/10 dark:bg-black/25 focus:outline-none focus:ring-2 focus:ring-white/60 ${
+        status === 'loading' ? 'w-[240px]' : 'w-auto'
+      }`}
     >
       {status === 'loading' && (
         <div className="absolute inset-0 animate-pulse bg-stone-300/40 dark:bg-white/10" />
@@ -214,9 +230,15 @@ function InlineImage({
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
-        onLoad={() => setStatus('loaded')}
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if (img.naturalWidth && img.naturalHeight) {
+            setDims({ w: img.naturalWidth, h: img.naturalHeight });
+          }
+          setStatus('loaded');
+        }}
         onError={() => setStatus('error')}
-        className={`w-full h-full object-cover transition-opacity duration-200 ${
+        className={`block max-w-full max-h-[340px] w-auto h-auto object-contain transition-opacity duration-200 ${
           status === 'loaded' ? 'opacity-100' : 'opacity-0'
         }`}
       />

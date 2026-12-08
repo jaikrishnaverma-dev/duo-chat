@@ -107,6 +107,21 @@ export function createUploadsRouter(): Router {
       const spec = ALLOWED_MIME_EXT[mime];
       const baseUrl = `/api/rooms/${encodeURIComponent(auth.roomSlug)}/media`;
       let thumbUrl: string | undefined;
+      let width: number | undefined;
+      let height: number | undefined;
+
+      if (spec.mediaType === 'image') {
+        try {
+          const meta = await sharp(file.path).metadata();
+          if (meta.width && meta.height) {
+            const rotated = meta.orientation && meta.orientation >= 5 && meta.orientation <= 8;
+            width = rotated ? meta.height : meta.width;
+            height = rotated ? meta.width : meta.height;
+          }
+        } catch {
+          // ignore metadata read errors
+        }
+      }
 
       if (spec.mediaType === 'image' && mime !== 'image/gif') {
         const thumbName = `thumb-${path.parse(file.filename).name}.webp`;
@@ -114,8 +129,8 @@ export function createUploadsRouter(): Router {
         try {
           await sharp(file.path)
             .rotate()
-            .resize({ width: 520, withoutEnlargement: true })
-            .webp({ quality: 78 })
+            .resize({ width: 640, withoutEnlargement: true })
+            .webp({ quality: 80 })
             .toFile(thumbPath);
           thumbUrl = `${baseUrl}/${encodeURIComponent(thumbName)}`;
         } catch {
@@ -128,6 +143,8 @@ export function createUploadsRouter(): Router {
         mediaType: spec.mediaType,
         url: `${baseUrl}/${encodeURIComponent(file.filename)}`,
         thumbUrl,
+        width,
+        height,
         mimeType: mime,
         size: file.size,
         filename: file.originalname.slice(0, 120),

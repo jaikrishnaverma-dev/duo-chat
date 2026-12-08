@@ -42,6 +42,8 @@ export interface UploadMediaPayload {
   mediaType: 'image' | 'video' | 'audio';
   url: string;
   thumbUrl?: string;
+  width?: number;
+  height?: number;
   mimeType: string;
   size: number;
   filename: string;
