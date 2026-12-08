@@ -17,6 +17,8 @@ import {
   saveDraft,
 } from '../lib/offlineQueue';
 import { ChatMessage, MemberSummary } from '../lib/types';
+import { Lightbox } from './Lightbox';
+import { extractMessageMediaItems, MessageContent } from './MessageContent';
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -63,6 +65,9 @@ export function ChatRoom({
   const [menuOpen, setMenuOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const mediaItems = useMemo(() => extractMessageMediaItems(messages), [messages]);
 
   const socketRef = useRef<Socket | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -643,11 +648,14 @@ export function ChatRoom({
                               }`
                         }`}
                       >
-                        {msg.deletedAt ? (
-                          <span className="italic opacity-70 text-sm">This message was deleted</span>
-                        ) : (
-                          <span>{msg.body}</span>
-                        )}
+                        <MessageContent
+                          message={msg}
+                          isOwn={isOwn}
+                          onOpenLightbox={(src) => {
+                            const found = mediaItems.findIndex((item) => item.src === src);
+                            if (found >= 0) setLightboxIndex(found);
+                          }}
+                        />
                         <span
                           className={`inline-flex items-center gap-1 float-right ml-2.5 mt-1 text-[11px] leading-none ${
                             isOwn ? 'text-white/80' : 'text-stone-500 dark:text-stone-400'
@@ -743,6 +751,14 @@ export function ChatRoom({
           )}
         </div>
       </footer>
+
+      {lightboxIndex !== null && (
+        <Lightbox
+          items={mediaItems}
+          initialIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
     </div>
   );
 }
