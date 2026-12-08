@@ -141,16 +141,24 @@ test('Phase 4: reply, edit, delete, reactions, typing, presence, and read receip
   assert.equal(delAck.ok, true);
   assert.ok(delAck.deletedAt);
 
-  // Ring partner event + cooldown enforcement
+  // Ring partner event + ring history message + cooldown enforcement
   const ringReceived = new Promise<{ fromName: string }>((resolve) =>
     sockB.once('ring:incoming', resolve)
   );
-  const ringAck = await new Promise<{ ok: boolean; online?: boolean }>((r) =>
-    sockA.emit('ring:partner', r)
+  const ringSysMsgOnBob = new Promise<{ message: { type: string; body: string } }>((resolve) =>
+    sockB.once('message:new', resolve)
   );
+  const ringAck = await new Promise<{
+    ok: boolean;
+    online?: boolean;
+    message?: { type: string; body: string };
+  }>((r) => sockA.emit('ring:partner', r));
   assert.equal(ringAck.ok, true);
   assert.equal(ringAck.online, true);
+  assert.equal(ringAck.message?.type, 'system');
+  assert.equal(ringAck.message?.body, 'Alice rang Bob');
   assert.equal((await ringReceived).fromName, 'Alice');
+  assert.equal((await ringSysMsgOnBob).message.body, 'Alice rang Bob');
 
   const ringCooldownAck = await new Promise<{ ok: boolean; error?: string }>((r) =>
     sockA.emit('ring:partner', r)

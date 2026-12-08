@@ -4,6 +4,7 @@ import { api, RoomInfoResponse } from '../lib/api';
 import {
   formatDayLabel,
   formatLastSeen,
+  formatMessageTime,
   getDayKey,
   makeClientId,
 } from '../lib/format';
@@ -1282,6 +1283,9 @@ export function ChatRoom({
                     <div className="py-2 text-center">
                       <span className="inline-block px-3 py-1 rounded-full text-xs text-stone-600 dark:text-stone-400 bg-white/80 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
                         {msg.body}
+                        {msg.clientId.startsWith('sys-ring-') && (
+                          <span className="opacity-70"> · {formatMessageTime(msg.createdAt)}</span>
+                        )}
                       </span>
                     </div>
                   </React.Fragment>

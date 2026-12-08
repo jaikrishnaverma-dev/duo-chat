@@ -529,11 +529,26 @@ export function setupSocketServer(
         }
         lastRingAt.set(key, now);
 
-        const partnerId = await getPartnerId(auth.roomId, auth.memberId);
-        if (partnerId === null) {
+        const [partnerRows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, name FROM members WHERE room_id = ? AND id <> ? LIMIT 1',
+          [auth.roomId, auth.memberId]
+        );
+        if (partnerRows.length === 0) {
           ack?.({ ok: false, error: 'Partner has not joined yet' });
           return;
         }
+        const partnerId = Number(partnerRows[0].id);
+        const partnerName = String(partnerRows[0].name);
+
+        const { message } = await createOrGetMessage({
+          roomId: auth.roomId,
+          memberId: auth.memberId,
+          clientId: `sys-ring-${auth.memberId}-${now}`,
+          body: `${auth.memberName} rang ${partnerName}`,
+          type: 'system',
+        });
+
+        io.to(roomChannel).emit('message:new', { message });
 
         const online = isMemberOnline(auth.roomId, partnerId);
         if (online) {
@@ -555,7 +570,7 @@ export function setupSocketServer(
           pushed = pushRes.sent;
         }
 
-        ack?.({ ok: true, online, pushed });
+        ack?.({ ok: true, online, pushed, message });
       } catch (err) {
         console.error('[socket] ring:partner error:', err);
         ack?.({ ok: false, error: 'Could not ring partner' });
