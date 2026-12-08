@@ -48,6 +48,80 @@ export interface RoomsRouterHooks {
 export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
   const router = Router();
 
+  router.get(
+    '/',
+    asyncHandler(async (req: Request, res: Response) => {
+      const cookies = (req.cookies || {}) as Record<string, string | undefined>;
+      const candidates: Array<{ slug?: string; token: string }> = [];
+
+      for (const [key, val] of Object.entries(cookies)) {
+        if (!val) continue;
+        const match = key.match(/^duo_r_([A-Za-z0-9_-]{8,32})$/);
+        if (match) {
+          candidates.push({ slug: match[1], token: val });
+        }
+      }
+      if (cookies.duo_session) {
+        candidates.push({ token: cookies.duo_session });
+      }
+
+      const seenRoomIds = new Set<number>();
+      const rooms: Array<{
+        id: number;
+        slug: string;
+        name: string;
+        memberId: number;
+        memberName: string;
+        partnerName: string | null;
+        memberCount: number;
+        lastActivityAt: string;
+      }> = [];
+
+      for (const cand of candidates) {
+        const verified = await resolveVerifiedMember(cand.token, cand.slug);
+        if (!verified) continue;
+        if (seenRoomIds.has(verified.roomId)) continue;
+        seenRoomIds.add(verified.roomId);
+
+        const [memberRows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, name FROM members WHERE room_id = ? ORDER BY id ASC',
+          [verified.roomId]
+        );
+        const partner = memberRows.find((m) => Number(m.id) !== verified.memberId) || null;
+
+        const [lastRows] = await pool.query<RowDataPacket[]>(
+          `SELECT COALESCE(MAX(m.created_at), r.created_at) AS lastAt
+           FROM rooms r
+           LEFT JOIN messages m ON m.room_id = r.id
+           WHERE r.id = ?
+           GROUP BY r.id, r.created_at`,
+          [verified.roomId]
+        );
+
+        const lastAt = lastRows[0]?.lastAt
+          ? new Date(lastRows[0].lastAt).toISOString()
+          : new Date().toISOString();
+
+        rooms.push({
+          id: verified.roomId,
+          slug: verified.roomSlug,
+          name: verified.roomName,
+          memberId: verified.memberId,
+          memberName: verified.memberName,
+          partnerName: partner ? String(partner.name) : null,
+          memberCount: memberRows.length,
+          lastActivityAt: lastAt,
+        });
+      }
+
+      rooms.sort(
+        (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+      );
+
+      res.json({ rooms });
+    })
+  );
+
   router.post('/', createRoomLimiter, asyncHandler(async (req: Request, res: Response) => {
     const parsed = createRoomSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -386,6 +460,17 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
   }));
+
+  router.post(
+    '/:slug/forget',
+    asyncHandler(async (req: Request, res: Response) => {
+      const slugCheck = slugParamSchema.safeParse(req.params.slug);
+      if (slugCheck.success) {
+        clearSessionCookies(res, slugCheck.data);
+      }
+      res.json({ ok: true });
+    })
+  );
 
   return router;
 }

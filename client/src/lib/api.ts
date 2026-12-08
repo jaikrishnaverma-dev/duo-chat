@@ -1,5 +1,16 @@
 import { ChatMessage } from './types';
 
+export interface MyRoomSummary {
+  id: number;
+  slug: string;
+  name: string;
+  memberId: number;
+  memberName: string;
+  partnerName: string | null;
+  memberCount: number;
+  lastActivityAt: string;
+}
+
 export interface RoomInfoResponse {
   room: {
     id?: number;
@@ -75,6 +86,13 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  listMyRooms: () => apiFetch<{ rooms: MyRoomSummary[] }>('/api/rooms'),
+
+  forgetRoom: (slug: string) =>
+    apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}/forget`, {
+      method: 'POST',
+    }),
+
   createRoom: (payload: { roomName: string; memberName: string; password: string }) =>
     apiFetch<CreateRoomResult>('/api/rooms', {
       method: 'POST',

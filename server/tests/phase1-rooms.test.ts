@@ -111,6 +111,14 @@ test('Phase 1: create room, 2-member lock, 5-attempt lockout, and room delete', 
   });
   assert.equal(okVerify.status, 200);
 
+  // 4c. Listing all rooms user is involved in via multi-room cookies
+  const listRes = await fetch(`${baseUrl}/api/rooms`, {
+    headers: { Cookie: `${member1Cookie}; ${aliceCookie}` },
+  });
+  assert.equal(listRes.status, 200);
+  const listData = await listRes.json();
+  assert.equal(listData.rooms.length, 2);
+
   // 5. Cleanup both rooms via DELETE
   const del1 = await fetch(`${baseUrl}/api/rooms/${slug}`, {
     method: 'DELETE',

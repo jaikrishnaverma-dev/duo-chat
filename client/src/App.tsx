@@ -1,12 +1,35 @@
-import React, { useEffect, useState } from 'react';
-import { api, RoomInfoResponse } from './lib/api';
+import React, { useCallback, useEffect, useState } from 'react';
+import { api, MyRoomSummary, RoomInfoResponse } from './lib/api';
+import { formatLastSeen } from './lib/format';
 import { ChatRoom } from './components/ChatRoom';
 import {
+  CloseIcon,
   HeartOutlineIcon,
   LockIcon,
   MoonIcon,
   SunIcon,
 } from './components/Icons';
+
+const SAVED_ROOMS_KEY = 'duo_saved_rooms';
+
+function loadCachedRooms(): MyRoomSummary[] {
+  try {
+    const raw = localStorage.getItem(SAVED_ROOMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedRooms(rooms: MyRoomSummary[]): void {
+  try {
+    localStorage.setItem(SAVED_ROOMS_KEY, JSON.stringify(rooms));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getSlugFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/r\/([A-Za-z0-9_-]{8,32})\/?$/);
@@ -20,6 +43,21 @@ export function App() {
   });
 
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
+  const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
+
+  const refreshMyRooms = useCallback(async () => {
+    try {
+      const res = await api.listMyRooms();
+      setMyRooms(res.rooms);
+      saveCachedRooms(res.rooms);
+    } catch {
+      // keep cached rooms when offline
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshMyRooms();
+  }, [refreshMyRooms, slug]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -41,20 +79,40 @@ export function App() {
     setSlug(getSlugFromPath(path));
   };
 
+  const handleForgetRoom = async (roomSlug: string) => {
+    await api.forgetRoom(roomSlug).catch(() => undefined);
+    setMyRooms((prev) => {
+      const next = prev.filter((r) => r.slug !== roomSlug);
+      saveCachedRooms(next);
+      return next;
+    });
+  };
+
   return (
     <div className="app-dvh flex flex-col bg-surface-light text-stone-900 dark:bg-surface-dark dark:text-stone-100">
       {slug ? (
         <RoomGate
           slug={slug}
           dark={dark}
+          myRoomsCount={myRooms.length}
           onToggleTheme={() => setDark((d) => !d)}
-          onExit={() => navigate('/')}
+          onExit={() => {
+            refreshMyRooms();
+            navigate('/');
+          }}
+          onJoinedOrLoaded={refreshMyRooms}
         />
       ) : (
         <CreateRoomScreen
           dark={dark}
+          myRooms={myRooms}
           onToggleTheme={() => setDark((d) => !d)}
-          onCreated={(createdSlug) => navigate(`/r/${createdSlug}`)}
+          onOpenRoom={(roomSlug) => navigate(`/r/${roomSlug}`)}
+          onForgetRoom={handleForgetRoom}
+          onCreated={(createdSlug) => {
+            refreshMyRooms();
+            navigate(`/r/${createdSlug}`);
+          }}
         />
       )}
     </div>
@@ -63,16 +121,33 @@ export function App() {
 
 interface CreateRoomScreenProps {
   dark: boolean;
+  myRooms: MyRoomSummary[];
   onToggleTheme: () => void;
+  onOpenRoom: (slug: string) => void;
+  onForgetRoom: (slug: string) => void;
   onCreated: (slug: string) => void;
 }
 
-function CreateRoomScreen({ dark, onToggleTheme, onCreated }: CreateRoomScreenProps) {
+function CreateRoomScreen({
+  dark,
+  myRooms,
+  onToggleTheme,
+  onOpenRoom,
+  onForgetRoom,
+  onCreated,
+}: CreateRoomScreenProps) {
   const [roomName, setRoomName] = useState('');
   const [memberName, setMemberName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showCreateForm, setShowCreateForm] = useState(myRooms.length === 0);
+
+  useEffect(() => {
+    if (myRooms.length === 0) {
+      setShowCreateForm(true);
+    }
+  }, [myRooms.length]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,100 +183,182 @@ function CreateRoomScreen({ dark, onToggleTheme, onCreated }: CreateRoomScreenPr
         </button>
       </header>
 
-      <main className="flex-1 flex items-center justify-center">
-        <div className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-6 sm:p-8 shadow-sm border border-stone-200/80 dark:border-white/10">
-          <div className="mb-6">
-            <h1 className="text-2xl font-semibold tracking-tight mb-1.5">
-              A private room for two
-            </h1>
-            <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
-              Create a room, share the link with your partner, and once you are both in, the door locks behind you.
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="room-name"
-                className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
-              >
-                Room name
-              </label>
-              <input
-                id="room-name"
-                type="text"
-                required
-                maxLength={80}
-                value={roomName}
-                onChange={(e) => setRoomName(e.target.value)}
-                placeholder="Just Us"
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
-              />
+      <main className="flex-1 flex flex-col items-center justify-center gap-4">
+        {myRooms.length > 0 && (
+          <section className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-5 shadow-sm border border-stone-200/80 dark:border-white/10">
+            <div className="flex items-center justify-between mb-3">
+              <h1 className="text-lg font-semibold tracking-tight">Your chats</h1>
+              <span className="text-xs text-stone-500 dark:text-stone-400">
+                {myRooms.length} {myRooms.length === 1 ? 'room' : 'rooms'}
+              </span>
             </div>
 
-            <div>
-              <label
-                htmlFor="member-name"
-                className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
-              >
-                Your name
-              </label>
-              <input
-                id="member-name"
-                type="text"
-                required
-                maxLength={40}
-                value={memberName}
-                onChange={(e) => setMemberName(e.target.value)}
-                placeholder="Alex"
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
-              />
+            <div className="space-y-2">
+              {myRooms.map((r) => (
+                <div
+                  key={r.slug}
+                  className="flex items-center gap-2 rounded-2xl bg-stone-100/80 dark:bg-surface-elevated p-2 pr-1.5 hover:bg-accent/10 dark:hover:bg-accent/15 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenRoom(r.slug)}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left min-h-[48px] px-1"
+                  >
+                    <span className="w-10 h-10 rounded-full bg-accent/15 text-accent font-semibold text-sm flex items-center justify-center shrink-0">
+                      {(r.partnerName || r.name).slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-sm truncate">{r.name}</div>
+                      <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                        {r.partnerName
+                          ? `With ${r.partnerName} · You: ${r.memberName}`
+                          : `Waiting for partner · You: ${r.memberName}`}
+                      </div>
+                      <div className="text-[11px] text-stone-400 dark:text-stone-500">
+                        {formatLastSeen(r.lastActivityAt).replace('last seen ', 'active ')}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Remove "${r.name}" from this device's list? (The room stays active for your partner.)`
+                        )
+                      ) {
+                        onForgetRoom(r.slug);
+                      }
+                    }}
+                    aria-label={`Remove ${r.name} from this device`}
+                    className="min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center text-stone-400 hover:text-red-500 hover:bg-red-500/10 shrink-0"
+                  >
+                    <CloseIcon className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
             </div>
 
-            <div>
-              <label
-                htmlFor="room-password"
-                className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
+            {!showCreateForm && (
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(true)}
+                className="mt-3 w-full min-h-[44px] rounded-2xl border border-stone-300/80 dark:border-white/10 text-sm font-medium hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
               >
-                Room password
-              </label>
-              <input
-                id="room-password"
-                type="password"
-                required
-                minLength={4}
-                maxLength={128}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 4 characters"
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
-              />
-            </div>
-
-            {error && (
-              <p
-                role="alert"
-                className="text-sm text-red-600 dark:text-red-400 bg-red-500/10 rounded-xl px-3.5 py-2.5"
-              >
-                {error}
-              </p>
+                + Create a new private room
+              </button>
             )}
+          </section>
+        )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full min-h-[48px] rounded-2xl bg-accent hover:bg-accent-hover disabled:opacity-60 text-white font-medium transition-colors flex items-center justify-center gap-2"
-            >
-              <LockIcon className="w-4 h-4" />
-              <span>{loading ? 'Creating room...' : 'Create private room'}</span>
-            </button>
-          </form>
+        {showCreateForm && (
+          <div className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-6 sm:p-8 shadow-sm border border-stone-200/80 dark:border-white/10">
+            <div className="mb-6 flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-2xl font-semibold tracking-tight mb-1.5">
+                  A private room for two
+                </h2>
+                <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                  Create a room, share the link with your partner, and once you are both in, the door locks behind you.
+                </p>
+              </div>
+              {myRooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  aria-label="Hide create room form"
+                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-stone-500 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                >
+                  <CloseIcon className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
-          <div className="mt-6 pt-5 border-t border-stone-200/80 dark:border-white/10 text-xs text-stone-500 dark:text-stone-400 flex items-center justify-between">
-            <span>Max 2 members</span>
-            <span>No trackers · Encrypted at rest</span>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="room-name"
+                  className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
+                >
+                  Room name
+                </label>
+                <input
+                  id="room-name"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={roomName}
+                  onChange={(e) => setRoomName(e.target.value)}
+                  placeholder="Just Us"
+                  className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="member-name"
+                  className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
+                >
+                  Your name
+                </label>
+                <input
+                  id="member-name"
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={memberName}
+                  onChange={(e) => setMemberName(e.target.value)}
+                  placeholder="Alex"
+                  className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="room-password"
+                  className="block text-xs font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5"
+                >
+                  Room password
+                </label>
+                <input
+                  id="room-password"
+                  type="password"
+                  required
+                  minLength={4}
+                  maxLength={128}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 4 characters"
+                  className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none transition-colors"
+                />
+              </div>
+
+              {error && (
+                <p
+                  role="alert"
+                  className="text-sm text-red-600 dark:text-red-400 bg-red-500/10 rounded-xl px-3.5 py-2.5"
+                >
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full min-h-[48px] rounded-2xl bg-accent hover:bg-accent-hover disabled:opacity-60 text-white font-medium transition-colors flex items-center justify-center gap-2"
+              >
+                <LockIcon className="w-4 h-4" />
+                <span>{loading ? 'Creating room...' : 'Create private room'}</span>
+              </button>
+            </form>
+
+            <div className="mt-6 pt-5 border-t border-stone-200/80 dark:border-white/10 text-xs text-stone-500 dark:text-stone-400 flex items-center justify-between">
+              <span>Max 2 members</span>
+              <span>No trackers · Encrypted at rest</span>
+            </div>
           </div>
-        </div>
+        )}
       </main>
     </div>
   );
@@ -210,11 +367,20 @@ function CreateRoomScreen({ dark, onToggleTheme, onCreated }: CreateRoomScreenPr
 interface RoomGateProps {
   slug: string;
   dark: boolean;
+  myRoomsCount: number;
   onToggleTheme: () => void;
   onExit: () => void;
+  onJoinedOrLoaded: () => void;
 }
 
-function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
+function RoomGate({
+  slug,
+  dark,
+  myRoomsCount,
+  onToggleTheme,
+  onExit,
+  onJoinedOrLoaded,
+}: RoomGateProps) {
   const [info, setInfo] = useState<RoomInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -229,6 +395,9 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
     try {
       const data = await api.getRoom(slug);
       setInfo(data);
+      if (data.isMember) {
+        onJoinedOrLoaded();
+      }
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 404) {
@@ -284,7 +453,7 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
             onClick={onExit}
             className="min-h-[44px] px-5 rounded-2xl bg-accent text-white font-medium"
           >
-            Create a new room
+            {myRoomsCount > 0 ? 'Back to your chats' : 'Create a new room'}
           </button>
         </div>
       </div>
@@ -297,7 +466,9 @@ function RoomGate({ slug, dark, onToggleTheme, onExit }: RoomGateProps) {
         slug={slug}
         initialInfo={info}
         dark={dark}
+        myRoomsCount={myRoomsCount}
         onToggleTheme={onToggleTheme}
+        onGoHome={onExit}
         onRoomDeleted={onExit}
       />
     );

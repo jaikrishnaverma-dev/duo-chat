@@ -27,6 +27,7 @@ import { RoomSettingsModal } from './RoomSettingsModal';
 import {
   BellIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   CloseIcon,
   CopyIcon,
   MicIcon,
@@ -41,7 +42,9 @@ interface ChatRoomProps {
   slug: string;
   initialInfo: RoomInfoResponse;
   dark: boolean;
+  myRoomsCount: number;
   onToggleTheme: () => void;
+  onGoHome: () => void;
   onRoomDeleted: () => void;
 }
 
@@ -51,7 +54,9 @@ export function ChatRoom({
   slug,
   initialInfo,
   dark,
+  myRoomsCount,
   onToggleTheme,
+  onGoHome,
   onRoomDeleted,
 }: ChatRoomProps) {
   const me = initialInfo.me!;
@@ -1003,8 +1008,22 @@ export function ChatRoom({
       }}
     >
       {/* Minimal Header */}
-      <header className="safe-top shrink-0 z-20 px-3 pb-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="safe-top shrink-0 z-20 px-2.5 pb-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={onGoHome}
+            aria-label={myRoomsCount > 1 ? 'Switch chats' : 'Back to chats'}
+            className="min-w-[40px] min-h-[44px] px-1 rounded-full flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+          >
+            <ChevronLeftIcon className="w-5 h-5" />
+            {myRoomsCount > 1 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold leading-none">
+                {myRoomsCount}
+              </span>
+            )}
+          </button>
+
           <div className="relative w-10 h-10 rounded-full bg-accent/15 text-accent flex items-center justify-center font-semibold text-sm shrink-0">
             {(partner?.name || initialInfo.room.name).slice(0, 1).toUpperCase()}
             {partner && (
