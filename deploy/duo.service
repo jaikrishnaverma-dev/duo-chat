@@ -1,0 +1,19 @@
+[Unit]
+Description=Duo Private Two-Person Chat
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=duo
+WorkingDirectory=/opt/duo
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/duo/.env
+ExecStart=/usr/bin/node /opt/duo/server/dist/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/duo/uploads
+
+[Install]
+WantedBy=multi-user.target
