@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { formatMessageTime, isEmojiOnly } from '../lib/format';
 import { ChatMessage } from '../lib/types';
 import { CheckIcon, ClockIcon, DoubleCheckIcon, EditIcon, MoreIcon, ReplyIcon, TrashIcon } from './Icons';
@@ -44,12 +44,60 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onScrollToMessage,
 }) => {
   const [swipeX, setSwipeX] = useState(0);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const swipeRef = useRef<{ startX: number; startY: number; swiping: boolean } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
+  const bubbleRowRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const emojiOnly = !message.deletedAt && message.type === 'text' && isEmojiOnly(message.body);
   const canInteract = message.id > 0 && !message.deletedAt;
+
+  useLayoutEffect(() => {
+    if (!activeMenu) {
+      setMenuPos(null);
+      return;
+    }
+
+    const computePos = () => {
+      const bubbleEl = bubbleRowRef.current;
+      const menuEl = menuRef.current;
+      if (!bubbleEl || !menuEl) return;
+
+      const rect = bubbleEl.getBoundingClientRect();
+      const menuRect = menuEl.getBoundingClientRect();
+      const menuW = menuRect.width || 272;
+      const menuH = menuRect.height || 185;
+
+      const vw = window.innerWidth;
+      const vh = window.visualViewport?.height || window.innerHeight;
+      const topSafe = 68;
+      const bottomSafe = vh - 76;
+
+      let top: number;
+      if (rect.bottom + 8 + menuH <= bottomSafe) {
+        // Fits cleanly below the message
+        top = rect.bottom + 8;
+      } else if (rect.top - 8 - menuH >= topSafe) {
+        // Near bottom (e.g. last message): place above the message
+        top = rect.top - menuH - 8;
+      } else {
+        // Very tall message: place over the middle of the visible message area
+        const idealMid = rect.top + rect.height / 2 - menuH / 2;
+        top = Math.max(topSafe, Math.min(bottomSafe - menuH, idealMid));
+      }
+
+      const rawLeft = isOwn ? rect.right - menuW : rect.left;
+      const left = Math.max(12, Math.min(vw - menuW - 12, rawLeft));
+
+      setMenuPos({ top, left });
+    };
+
+    computePos();
+    window.addEventListener('resize', computePos);
+    return () => window.removeEventListener('resize', computePos);
+  }, [activeMenu, isOwn]);
 
   // Group reactions by emoji
   const reactionGroups = React.useMemo(() => {
@@ -147,6 +195,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       )}
 
       <div
+        ref={bubbleRowRef}
         className={`relative flex items-center gap-1 max-w-[82%] ${
           isOwn ? 'flex-row-reverse' : 'flex-row'
         }`}
@@ -271,12 +320,26 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
       {/* Floating context menu + reaction picker */}
       {activeMenu && canInteract && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={`mt-1.5 z-30 rounded-2xl bg-surface-lightCard dark:bg-surface-elevated shadow-xl border border-stone-200 dark:border-white/10 p-1.5 animate-pop-spring ${
-            isOwn ? 'self-end' : 'self-start'
-          }`}
-        >
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenMenu(null);
+            }}
+          />
+          <div
+            ref={menuRef}
+            onClick={(e) => e.stopPropagation()}
+            style={
+              menuPos
+                ? { top: `${menuPos.top}px`, left: `${menuPos.left}px` }
+                : { top: '-9999px', left: '-9999px', opacity: 0 }
+            }
+            className={`fixed z-40 rounded-2xl bg-surface-lightCard dark:bg-surface-elevated shadow-2xl border border-stone-200 dark:border-white/10 p-1.5 ${
+              menuPos ? 'animate-pop-spring' : ''
+            }`}
+          >
           <div className="flex items-center gap-1 pb-1.5 mb-1 border-b border-stone-200/80 dark:border-white/10">
             {QUICK_REACTIONS.map((emoji) => (
               <button
@@ -334,6 +397,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             )}
           </div>
         </div>
+        </>
       )}
 
       {message.localStatus === 'failed' && (
