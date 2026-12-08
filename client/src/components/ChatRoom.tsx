@@ -794,7 +794,7 @@ export function ChatRoom({
       }}
     >
       {/* Minimal Header */}
-      <header className="safe-top shrink-0 z-20 px-3 py-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
+      <header className="safe-top shrink-0 z-20 px-3.5 pb-3 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
         <div className="flex items-center gap-3 min-w-0">
           <div className="relative w-10 h-10 rounded-full bg-accent/15 text-accent flex items-center justify-center font-semibold text-sm shrink-0">
             {(partner?.name || initialInfo.room.name).slice(0, 1).toUpperCase()}
@@ -851,7 +851,7 @@ export function ChatRoom({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
+        className="flex-1 overflow-y-auto px-3.5 py-4 space-y-1"
       >
         <div ref={topSentinelRef} className="h-1" />
 
@@ -972,7 +972,7 @@ export function ChatRoom({
 
       {/* Jump to latest + unread badge */}
       {!nearBottom && (
-        <div className="absolute right-4 bottom-20 z-20">
+        <div className="absolute right-4 bottom-24 z-20">
           <button
             type="button"
             onClick={jumpToLatest}
@@ -990,7 +990,7 @@ export function ChatRoom({
       )}
 
       {/* Composer */}
-      <footer className="safe-bottom shrink-0 px-3 py-2 border-t border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md">
+      <footer className="safe-bottom shrink-0 px-3 pt-2.5 border-t border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md">
         {uploadError && (
           <div className="mb-2 px-3 py-1.5 rounded-xl bg-red-500/10 text-red-500 text-xs flex items-center justify-between">
             <span>{uploadError}</span>
