@@ -11,8 +11,9 @@ class SoundEngine {
 
   constructor() {
     this.muted = localStorage.getItem(MUTE_KEY) === 'true';
-    const savedVol = Number(localStorage.getItem(VOLUME_KEY));
-    this.volume = Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1 ? savedVol : 0.6;
+    const rawVol = localStorage.getItem(VOLUME_KEY);
+    const savedVol = rawVol !== null ? Number(rawVol) : NaN;
+    this.volume = Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1 ? savedVol : 1;
 
     if (typeof window !== 'undefined') {
       const unlock = () => {
@@ -63,8 +64,12 @@ class SoundEngine {
     const ctx = this.ctx;
     if (!ctx) return;
 
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => undefined);
+    }
+
     const now = ctx.currentTime;
-    const gainLevel = this.volume * 0.14;
+    const gainLevel = this.volume * 0.45;
 
     if (tone === 'send') {
       this.beep(ctx, now, 540, 680, 0.08, gainLevel * 0.75);
