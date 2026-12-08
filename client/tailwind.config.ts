@@ -6,17 +6,17 @@ export default {
     extend: {
       colors: {
         accent: {
-          DEFAULT: '#E06D53',
-          hover: '#D25A3F',
-          soft: 'rgba(224, 109, 83, 0.14)',
+          DEFAULT: '#7C3AED',
+          hover: '#6D28D9',
+          soft: 'rgba(124, 58, 237, 0.14)',
         },
         surface: {
-          dark: '#0E0F12',
-          card: '#17191E',
-          elevated: '#20232A',
-          partner: '#22252C',
-          light: '#E7F3EA',
-          lightCard: '#F7FCF8',
+          dark: '#100D18',
+          card: '#181324',
+          elevated: '#231C35',
+          partner: '#251E38',
+          light: '#F3EEFF',
+          lightCard: '#FAF8FF',
           lightPartner: '#FFFFFF',
         },
       },

@@ -1308,7 +1308,7 @@ function DaySeparator({ label }: { label: string }) {
 function ChatWallpaper() {
   return (
     <svg
-      className="pointer-events-none absolute inset-0 w-full h-full text-emerald-950/[0.08] dark:text-stone-200/[0.045]"
+      className="pointer-events-none absolute inset-0 w-full h-full text-violet-950/[0.08] dark:text-purple-200/[0.055]"
       aria-hidden="true"
     >
       <defs>

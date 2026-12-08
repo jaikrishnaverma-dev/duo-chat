@@ -163,7 +163,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               type="checkbox"
               checked={hidePreview}
               onChange={toggleHidePreview}
-              className="w-4 h-4 accent-[#E06D53]"
+              className="w-4 h-4 accent-[#7C3AED]"
             />
           </label>
 
@@ -202,7 +202,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               value={muted ? 0 : volume}
               onChange={(e) => handleVolumeChange(Number(e.target.value))}
               aria-label="Sound volume"
-              className="flex-1 accent-[#E06D53]"
+              className="flex-1 accent-[#7C3AED]"
             />
           </div>
         </div>
