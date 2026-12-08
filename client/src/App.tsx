@@ -39,7 +39,7 @@ function getSlugFromPath(pathname: string): string | null {
 export function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('duo_theme');
-    return saved ? saved === 'dark' : true;
+    return saved ? saved === 'dark' : false;
   });
 
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
