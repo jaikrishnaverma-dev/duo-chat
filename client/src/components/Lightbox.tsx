@@ -14,6 +14,12 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragY, setDragY] = useState(0);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const itemsLenRef = useRef(items.length);
+  itemsLenRef.current = items.length;
+
   const touchStateRef = useRef<{
     startX: number;
     startY: number;
@@ -35,23 +41,25 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
   });
 
   const current = items[index];
-  const closedByPopStateRef = useRef(false);
 
   const handleClose = useCallback(() => {
-    if (!closedByPopStateRef.current && window.history.state?.duoLightbox) {
+    if (window.history.state?.duoLightbox) {
       window.history.back();
       return;
     }
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
 
-  // Support browser back-button & Esc key to close
+  // Support browser back-button & keyboard navigation without StrictMode/re-render auto-close
   useEffect(() => {
-    window.history.pushState({ ...(window.history.state || {}), duoLightbox: true }, '');
+    if (!window.history.state?.duoLightbox) {
+      window.history.pushState({ ...(window.history.state || {}), duoLightbox: true }, '');
+    }
 
     const onPopState = () => {
-      closedByPopStateRef.current = true;
-      onClose();
+      if (!window.history.state?.duoLightbox) {
+        onCloseRef.current();
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -62,7 +70,7 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
         setScale(1);
         setOffset({ x: 0, y: 0 });
       } else if (e.key === 'ArrowRight') {
-        setIndex((i) => Math.min(items.length - 1, i + 1));
+        setIndex((i) => Math.min(itemsLenRef.current - 1, i + 1));
         setScale(1);
         setOffset({ x: 0, y: 0 });
       }
@@ -74,11 +82,8 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
     return () => {
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('keydown', onKeyDown);
-      if (!closedByPopStateRef.current && window.history.state?.duoLightbox) {
-        window.history.back();
-      }
     };
-  }, [handleClose, items.length, onClose]);
+  }, [handleClose]);
 
   if (!current) return null;
 
@@ -105,7 +110,6 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
     if (e.touches.length === 1) {
       const now = Date.now();
       if (current.kind === 'image' && now - touchStateRef.current.lastTap < 280) {
-        // Double-tap zoom toggle
         if (scale > 1) {
           setScale(1);
           setOffset({ x: 0, y: 0 });
@@ -127,7 +131,10 @@ export const Lightbox: React.FC<LightboxProps> = ({ items, initialIndex, onClose
   const handleTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2 && current.kind === 'image') {
       const dist = getTouchDist(e.touches);
-      const nextScale = Math.min(4, Math.max(1, touchStateRef.current.startScale * (dist / touchStateRef.current.startDist)));
+      const nextScale = Math.min(
+        4,
+        Math.max(1, touchStateRef.current.startScale * (dist / touchStateRef.current.startDist))
+      );
       setScale(nextScale);
       if (nextScale <= 1.02) {
         setOffset({ x: 0, y: 0 });
