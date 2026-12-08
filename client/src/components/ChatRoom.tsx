@@ -4,9 +4,7 @@ import { api, RoomInfoResponse } from '../lib/api';
 import {
   formatDayLabel,
   formatLastSeen,
-  formatMessageTime,
   getDayKey,
-  isEmojiOnly,
   makeClientId,
 } from '../lib/format';
 import {
@@ -16,15 +14,14 @@ import {
   loadOfflineQueue,
   saveDraft,
 } from '../lib/offlineQueue';
-import { ChatMessage, MemberSummary } from '../lib/types';
+import { ChatMessage, MemberSummary, ReactionItem } from '../lib/types';
 import { Lightbox } from './Lightbox';
-import { extractMessageMediaItems, MessageContent } from './MessageContent';
+import { MessageBubble } from './MessageBubble';
+import { extractMessageMediaItems } from './MessageContent';
 import {
-  CheckIcon,
   ChevronDownIcon,
-  ClockIcon,
+  CloseIcon,
   CopyIcon,
-  DoubleCheckIcon,
   MicIcon,
   MoonIcon,
   MoreIcon,
@@ -54,12 +51,16 @@ export function ChatRoom({
   const me = initialInfo.me!;
   const [partner, setPartner] = useState<MemberSummary | null>(initialInfo.partner ?? null);
   const [partnerOnline, setPartnerOnline] = useState(false);
+  const [partnerTyping, setPartnerTyping] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [connected, setConnected] = useState(false);
   const [draft, setDraft] = useState(() => loadDraft(slug));
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [editTarget, setEditTarget] = useState<ChatMessage | null>(null);
+  const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
   const [nearBottom, setNearBottom] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -77,6 +78,12 @@ export function ChatRoom({
   const prevScrollHeightRef = useRef<number | null>(null);
   const shouldScrollToBottomRef = useRef(false);
   const maxServerIdRef = useRef<number>(0);
+
+  // Typing throttle/debounce timers
+  const lastTypingSentRef = useRef<number>(0);
+  const typingStopTimerRef = useRef<number | null>(null);
+  const showTypingDelayRef = useRef<number | null>(null);
+  const hideTypingTimerRef = useRef<number | null>(null);
 
   const isTouchDevice = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -106,12 +113,14 @@ export function ChatRoom({
     };
   }, []);
 
-  // Persist draft
+  // Persist draft when not editing
   useEffect(() => {
-    saveDraft(slug, draft);
-  }, [slug, draft]);
+    if (!editTarget) {
+      saveDraft(slug, draft);
+    }
+  }, [slug, draft, editTarget]);
 
-  // Auto-resize composer textarea (max ~5 lines)
+  // Auto-resize composer textarea
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -123,20 +132,15 @@ export function ChatRoom({
     setMessages((prev) => {
       const byClientId = new Map<string, ChatMessage>();
       const ordered: ChatMessage[] = [];
-
       const base = prepend ? [...incoming, ...prev] : [...prev, ...incoming];
+
       for (const msg of base) {
         if (msg.id > 0 && msg.id > maxServerIdRef.current) {
           maxServerIdRef.current = msg.id;
         }
         const existing = byClientId.get(msg.clientId);
-        if (!existing) {
+        if (!existing || msg.id > 0 || existing.id < 0) {
           byClientId.set(msg.clientId, msg);
-        } else {
-          // Prefer confirmed server message (id > 0) over optimistic (id < 0)
-          if (msg.id > 0 || existing.id < 0) {
-            byClientId.set(msg.clientId, msg);
-          }
         }
       }
 
@@ -154,6 +158,21 @@ export function ChatRoom({
       return ordered;
     });
   }, []);
+
+  const markPartnerMessagesRead = useCallback(
+    (msgs: ChatMessage[]) => {
+      const sock = socketRef.current;
+      if (!sock || !sock.connected) return;
+      if (document.visibilityState !== 'visible') return;
+      const latestPartnerMsg = [...msgs]
+        .reverse()
+        .find((m) => m.id > 0 && m.memberId !== me.id && !m.receipt.readAt);
+      if (latestPartnerMsg) {
+        sock.emit('receipt:read', { upToMessageId: latestPartnerMsg.id });
+      }
+    },
+    [me.id]
+  );
 
   // Load initial history + offline queue
   useEffect(() => {
@@ -180,8 +199,10 @@ export function ChatRoom({
           localStatus: 'sending',
         }));
         shouldScrollToBottomRef.current = true;
-        mergeServerMessages([...res.messages, ...queued]);
+        const combined = [...res.messages, ...queued];
+        mergeServerMessages(combined);
         setHasMore(res.hasMore);
+        markPartnerMessagesRead(res.messages);
       })
       .finally(() => {
         if (active) setLoadingInitial(false);
@@ -189,7 +210,7 @@ export function ChatRoom({
     return () => {
       active = false;
     };
-  }, [slug, initialInfo.room.id, me.id, mergeServerMessages]);
+  }, [slug, initialInfo.room.id, me.id, mergeServerMessages, markPartnerMessagesRead]);
 
   const sendViaSocket = useCallback(
     (payload: { clientId: string; body: string; type: 'text' | 'media'; replyTo: number | null }) => {
@@ -221,7 +242,7 @@ export function ChatRoom({
     [slug, mergeServerMessages]
   );
 
-  // Socket.io connection & reconnect resync
+  // Socket.io connection & events
   useEffect(() => {
     const socket = io({
       withCredentials: true,
@@ -258,13 +279,13 @@ export function ChatRoom({
           setPartner(ack.partner);
           setPartnerOnline(Boolean(ack.onlineMemberIds?.includes(ack.partner.id)));
         }
-        // Resync any missed messages since last known server id
         if (maxServerIdRef.current > 0) {
           api
             .getMessages(slug, { after: maxServerIdRef.current, limit: 100 })
             .then((res) => {
               if (res.messages.length > 0) {
                 mergeServerMessages(res.messages);
+                markPartnerMessagesRead(res.messages);
               }
             })
             .catch(() => undefined);
@@ -286,6 +307,61 @@ export function ChatRoom({
         setUnreadCount((c) => c + 1);
       }
       mergeServerMessages([message]);
+      if (!isOwn && document.visibilityState === 'visible' && nearBottomRef.current) {
+        socket.emit('receipt:read', { upToMessageId: message.id });
+      }
+    });
+
+    socket.on('message:updated', ({ message }: { message: ChatMessage }) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === message.id ? message : m))
+      );
+    });
+
+    socket.on('message:deleted', ({ messageId, deletedAt }: { messageId: number; deletedAt: string }) => {
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id === messageId) {
+            return { ...m, body: '', deletedAt, reactions: [] };
+          }
+          if (m.replyPreview?.id === messageId) {
+            return {
+              ...m,
+              replyPreview: { ...m.replyPreview, body: '', deletedAt },
+            };
+          }
+          return m;
+        })
+      );
+    });
+
+    socket.on('reaction:updated', ({ messageId, reactions }: { messageId: number; reactions: ReactionItem[] }) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, reactions } : m))
+      );
+    });
+
+    socket.on('typing:update', ({ memberId, typing }: { memberId: number; typing: boolean }) => {
+      if (memberId === me.id) return;
+      if (showTypingDelayRef.current) {
+        window.clearTimeout(showTypingDelayRef.current);
+        showTypingDelayRef.current = null;
+      }
+      if (hideTypingTimerRef.current) {
+        window.clearTimeout(hideTypingTimerRef.current);
+        hideTypingTimerRef.current = null;
+      }
+
+      if (typing) {
+        showTypingDelayRef.current = window.setTimeout(() => {
+          setPartnerTyping(true);
+          hideTypingTimerRef.current = window.setTimeout(() => {
+            setPartnerTyping(false);
+          }, 3000);
+        }, 300);
+      } else {
+        setPartnerTyping(false);
+      }
     });
 
     socket.on('receipt:updated', (data: {
@@ -335,7 +411,28 @@ export function ChatRoom({
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [slug, me.id, mergeServerMessages, sendViaSocket, onRoomDeleted]);
+  }, [slug, me.id, mergeServerMessages, sendViaSocket, onRoomDeleted, markPartnerMessagesRead]);
+
+  // Track focus & visibility for presence + read receipts
+  useEffect(() => {
+    const syncPresence = () => {
+      const sock = socketRef.current;
+      if (!sock || !sock.connected) return;
+      const focused = document.visibilityState === 'visible' && document.hasFocus();
+      sock.emit('presence', { focused });
+      if (focused && nearBottomRef.current) {
+        markPartnerMessagesRead(messages);
+      }
+    };
+    window.addEventListener('focus', syncPresence);
+    window.addEventListener('blur', syncPresence);
+    document.addEventListener('visibilitychange', syncPresence);
+    return () => {
+      window.removeEventListener('focus', syncPresence);
+      window.removeEventListener('blur', syncPresence);
+      document.removeEventListener('visibilitychange', syncPresence);
+    };
+  }, [messages, markPartnerMessagesRead]);
 
   // Scroll anchoring after older messages prepend or auto-scroll to bottom
   useLayoutEffect(() => {
@@ -349,7 +446,7 @@ export function ChatRoom({
       el.scrollTop = el.scrollHeight;
       shouldScrollToBottomRef.current = false;
     }
-  }, [messages]);
+  }, [messages, partnerTyping]);
 
   const loadOlderMessages = useCallback(async () => {
     if (loadingOlder || !hasMore) return;
@@ -368,7 +465,6 @@ export function ChatRoom({
     }
   }, [loadingOlder, hasMore, messages, slug, mergeServerMessages]);
 
-  // Upward infinite scroll observer
   useEffect(() => {
     const sentinel = topSentinelRef.current;
     const container = scrollRef.current;
@@ -392,8 +488,9 @@ export function ChatRoom({
     const isNear = distFromBottom < 120;
     nearBottomRef.current = isNear;
     setNearBottom(isNear);
-    if (isNear && unreadCount > 0) {
-      setUnreadCount(0);
+    if (isNear) {
+      if (unreadCount > 0) setUnreadCount(0);
+      markPartnerMessagesRead(messages);
     }
   };
 
@@ -402,14 +499,61 @@ export function ChatRoom({
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     setUnreadCount(0);
+    markPartnerMessagesRead(messages);
+  };
+
+  const emitTypingActivity = () => {
+    const sock = socketRef.current;
+    if (!sock || !sock.connected) return;
+    const now = Date.now();
+    if (now - lastTypingSentRef.current > 1800) {
+      sock.emit('typing:start');
+      lastTypingSentRef.current = now;
+    }
+    if (typingStopTimerRef.current) {
+      window.clearTimeout(typingStopTimerRef.current);
+    }
+    typingStopTimerRef.current = window.setTimeout(() => {
+      sock.emit('typing:stop');
+      lastTypingSentRef.current = 0;
+    }, 2500);
+  };
+
+  const stopTypingImmediately = () => {
+    if (typingStopTimerRef.current) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    if (lastTypingSentRef.current > 0 && socketRef.current?.connected) {
+      socketRef.current.emit('typing:stop');
+      lastTypingSentRef.current = 0;
+    }
   };
 
   const handleSend = () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
+    stopTypingImmediately();
+
+    if (editTarget) {
+      const targetId = editTarget.id;
+      socketRef.current?.emit(
+        'message:edit',
+        { messageId: targetId, body: trimmed },
+        (ack?: { ok: boolean; message?: ChatMessage }) => {
+          if (ack?.ok && ack.message) {
+            setMessages((prev) => prev.map((m) => (m.id === targetId ? ack.message! : m)));
+          }
+        }
+      );
+      setEditTarget(null);
+      setDraft(loadDraft(slug));
+      return;
+    }
 
     const clientId = makeClientId();
     const nowIso = new Date().toISOString();
+    const replyToId = replyTarget ? replyTarget.id : null;
     const optimistic: ChatMessage = {
       id: -Math.floor(Math.random() * 1_000_000_000) - 1,
       roomId: initialInfo.room.id || 0,
@@ -417,8 +561,16 @@ export function ChatRoom({
       clientId,
       body: trimmed,
       type: 'text',
-      replyTo: null,
-      replyPreview: null,
+      replyTo: replyToId,
+      replyPreview: replyTarget
+        ? {
+            id: replyTarget.id,
+            memberId: replyTarget.memberId,
+            body: replyTarget.body,
+            type: replyTarget.type,
+            deletedAt: replyTarget.deletedAt,
+          }
+        : null,
       createdAt: nowIso,
       editedAt: null,
       deletedAt: null,
@@ -430,15 +582,47 @@ export function ChatRoom({
     shouldScrollToBottomRef.current = true;
     setMessages((prev) => [...prev, optimistic]);
     setDraft('');
+    setReplyTarget(null);
     enqueueOfflineMessage(slug, {
       clientId,
       body: trimmed,
       type: 'text',
-      replyTo: null,
+      replyTo: replyToId,
       createdAt: nowIso,
     });
-    sendViaSocket({ clientId, body: trimmed, type: 'text', replyTo: null });
+    sendViaSocket({ clientId, body: trimmed, type: 'text', replyTo: replyToId });
     navigator.vibrate?.(10);
+  };
+
+  const handleToggleReaction = (messageId: number, emoji: string) => {
+    socketRef.current?.emit(
+      'reaction:toggle',
+      { messageId, emoji },
+      (ack?: { ok: boolean; reactions?: ReactionItem[] }) => {
+        if (ack?.ok && ack.reactions) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, reactions: ack.reactions! } : m))
+          );
+        }
+      }
+    );
+  };
+
+  const handleDeleteMessage = (msg: ChatMessage) => {
+    socketRef.current?.emit(
+      'message:delete',
+      { messageId: msg.id },
+      (ack?: { ok: boolean; deletedAt?: string }) => {
+        if (ack?.ok) {
+          const delAt = ack.deletedAt || new Date().toISOString();
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === msg.id ? { ...m, body: '', deletedAt: delAt, reactions: [] } : m
+            )
+          );
+        }
+      }
+    );
   };
 
   const handleRetry = (msg: ChatMessage) => {
@@ -467,10 +651,21 @@ export function ChatRoom({
     onRoomDeleted();
   };
 
+  const scrollToMessage = (messageId: number) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
   return (
     <div
       className="flex flex-col w-full max-w-2xl mx-auto bg-surface-light dark:bg-surface-dark relative overflow-hidden"
       style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
+      onClick={() => {
+        if (activeMenuId !== null) setActiveMenuId(null);
+        if (menuOpen) setMenuOpen(false);
+      }}
     >
       {/* Minimal Header */}
       <header className="safe-top shrink-0 z-20 px-3 py-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
@@ -494,14 +689,16 @@ export function ChatRoom({
                 ? 'Reconnecting...'
                 : !partner
                   ? 'Waiting for partner to join'
-                  : partnerOnline
-                    ? 'online'
-                    : formatLastSeen(partner.lastSeenAt)}
+                  : partnerTyping
+                    ? 'typing...'
+                    : partnerOnline
+                      ? 'online'
+                      : formatLastSeen(partner.lastSeenAt)}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 relative">
+        <div className="flex items-center gap-0.5 relative" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             onClick={onToggleTheme}
@@ -616,71 +813,53 @@ export function ChatRoom({
                 new Date(next!.createdAt).getTime() - new Date(msg.createdAt).getTime() <=
                   GROUP_WINDOW_MS;
 
-              const emojiOnly = !msg.deletedAt && msg.type === 'text' && isEmojiOnly(msg.body);
-
               return (
                 <React.Fragment key={msg.clientId}>
                   {showDay && <DaySeparator label={formatDayLabel(msg.createdAt)} />}
-                  <div
-                    className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} ${
-                      groupedWithPrev ? 'mt-0.5' : 'mt-2.5'
-                    }`}
-                  >
-                    {emojiOnly ? (
-                      <div className="px-1 py-0.5">
-                        <div className="text-4xl leading-snug select-text">{msg.body}</div>
-                        <div
-                          className={`flex items-center gap-1 mt-0.5 text-[11px] text-stone-500 dark:text-stone-400 ${
-                            isOwn ? 'justify-end' : 'justify-start'
-                          }`}
-                        >
-                          <span>{formatMessageTime(msg.createdAt)}</span>
-                          {isOwn && <MessageStatusTick message={msg} />}
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        className={`max-w-[78%] rounded-[18px] px-3.5 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap ${
-                          isOwn
-                            ? `bg-accent text-white ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
-                            : `bg-surface-lightPartner text-stone-900 dark:bg-surface-partner dark:text-stone-100 ${
-                                groupedWithNext ? '' : 'rounded-bl-[5px]'
-                              }`
-                        }`}
-                      >
-                        <MessageContent
-                          message={msg}
-                          isOwn={isOwn}
-                          onOpenLightbox={(src) => {
-                            const found = mediaItems.findIndex((item) => item.src === src);
-                            if (found >= 0) setLightboxIndex(found);
-                          }}
-                        />
-                        <span
-                          className={`inline-flex items-center gap-1 float-right ml-2.5 mt-1 text-[11px] leading-none ${
-                            isOwn ? 'text-white/80' : 'text-stone-500 dark:text-stone-400'
-                          }`}
-                        >
-                          {msg.editedAt && !msg.deletedAt && <span>edited</span>}
-                          <span>{formatMessageTime(msg.createdAt)}</span>
-                          {isOwn && <MessageStatusTick message={msg} />}
-                        </span>
-                      </div>
-                    )}
-
-                    {msg.localStatus === 'failed' && (
-                      <button
-                        type="button"
-                        onClick={() => handleRetry(msg)}
-                        className="mt-1 text-xs font-medium text-red-500 hover:underline min-h-[32px] px-2"
-                      >
-                        Failed to send · Tap to retry
-                      </button>
-                    )}
-                  </div>
+                  <MessageBubble
+                    message={msg}
+                    isOwn={isOwn}
+                    myId={me.id}
+                    myName={me.name}
+                    partnerName={partner?.name || 'Partner'}
+                    groupedWithPrev={groupedWithPrev}
+                    groupedWithNext={groupedWithNext}
+                    activeMenu={activeMenuId === msg.id}
+                    onOpenMenu={(id) => setActiveMenuId(id)}
+                    onToggleReaction={handleToggleReaction}
+                    onReply={(m) => {
+                      setEditTarget(null);
+                      setReplyTarget(m);
+                      textareaRef.current?.focus();
+                    }}
+                    onEdit={(m) => {
+                      setReplyTarget(null);
+                      setEditTarget(m);
+                      setDraft(m.body);
+                      textareaRef.current?.focus();
+                    }}
+                    onDelete={handleDeleteMessage}
+                    onRetry={handleRetry}
+                    onOpenLightbox={(src) => {
+                      const found = mediaItems.findIndex((item) => item.src === src);
+                      if (found >= 0) setLightboxIndex(found);
+                    }}
+                    onScrollToMessage={scrollToMessage}
+                  />
                 </React.Fragment>
               );
             })}
+
+            {/* Animated 3-dot typing indicator bubble */}
+            {partnerTyping && (
+              <div className="flex items-start mt-2">
+                <div className="px-4 py-3 rounded-[18px] rounded-bl-[5px] bg-surface-lightPartner dark:bg-surface-partner flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-1" />
+                  <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-2" />
+                  <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-3" />
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -706,6 +885,39 @@ export function ChatRoom({
 
       {/* Composer */}
       <footer className="safe-bottom shrink-0 px-3 py-2 border-t border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md">
+        {(replyTarget || editTarget) && (
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-stone-100 dark:bg-surface-elevated border-l-2 border-accent flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-accent">
+                {editTarget
+                  ? 'Editing message'
+                  : `Replying to ${replyTarget!.memberId === me.id ? me.name : partner?.name || 'Partner'}`}
+              </div>
+              <div className="text-xs text-stone-600 dark:text-stone-400 truncate">
+                {editTarget
+                  ? editTarget.body
+                  : replyTarget!.type === 'media'
+                    ? 'Media attachment'
+                    : replyTarget!.body}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel reply or edit"
+              onClick={() => {
+                if (editTarget) {
+                  setEditTarget(null);
+                  setDraft(loadDraft(slug));
+                }
+                setReplyTarget(null);
+              }}
+              className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-stone-500 hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <div className="flex items-end gap-1.5">
           <button
             type="button"
@@ -719,14 +931,23 @@ export function ChatRoom({
             ref={textareaRef}
             rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              emitTypingActivity();
+            }}
+            onBlur={stopTypingImmediately}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && (editTarget || replyTarget)) {
+                setEditTarget(null);
+                setReplyTarget(null);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice) {
                 e.preventDefault();
                 handleSend();
               }
             }}
-            placeholder="Message"
+            placeholder={editTarget ? 'Edit message' : 'Message'}
             aria-label="Message input"
             className="flex-1 resize-none min-h-[44px] max-h-[128px] px-4 py-2.5 rounded-3xl bg-stone-100 dark:bg-surface-elevated text-[16px] leading-snug focus:outline-none focus:ring-2 focus:ring-accent/50"
           />
@@ -735,7 +956,7 @@ export function ChatRoom({
             <button
               type="button"
               onClick={handleSend}
-              aria-label="Send message"
+              aria-label={editTarget ? 'Save edited message' : 'Send message'}
               className="min-w-[44px] min-h-[44px] rounded-full bg-accent hover:bg-accent-hover text-white flex items-center justify-center shrink-0 transition-transform active:scale-95"
             >
               <SendIcon className="w-5 h-5" />
@@ -771,20 +992,4 @@ function DaySeparator({ label }: { label: string }) {
       </span>
     </div>
   );
-}
-
-function MessageStatusTick({ message }: { message: ChatMessage }) {
-  if (message.id < 0 || message.localStatus === 'sending') {
-    return <ClockIcon className="w-3.5 h-3.5" />;
-  }
-  if (message.localStatus === 'failed') {
-    return null;
-  }
-  if (message.receipt.readAt) {
-    return <DoubleCheckIcon className="w-4 h-4 text-sky-200" />;
-  }
-  if (message.receipt.deliveredAt) {
-    return <DoubleCheckIcon className="w-4 h-4" />;
-  }
-  return <CheckIcon className="w-3.5 h-3.5" />;
 }
