@@ -1277,14 +1277,22 @@ export function ChatRoom({
               const showDay = !prev || getDayKey(prev.createdAt) !== getDayKey(msg.createdAt);
 
               if (msg.type === 'system') {
+                const isRingMsg = msg.clientId.startsWith('sys-ring-');
+                const ringText = isRingMsg
+                  ? msg.memberId === me.id
+                    ? `You rang ${partner?.name || 'partner'}`
+                    : `${partner?.name || msg.body.split(' rang ')[0] || 'Partner'} rang you`
+                  : msg.body;
+
                 return (
                   <React.Fragment key={msg.clientId}>
                     {showDay && <DaySeparator label={formatDayLabel(msg.createdAt)} />}
                     <div className="py-2 text-center">
-                      <span className="inline-block px-3 py-1 rounded-full text-xs text-stone-600 dark:text-stone-400 bg-white/80 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
-                        {msg.body}
-                        {msg.clientId.startsWith('sys-ring-') && (
-                          <span className="opacity-70"> · {formatMessageTime(msg.createdAt)}</span>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs text-stone-700 dark:text-stone-300 bg-white/85 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
+                        {isRingMsg && <PhoneRingIcon className="w-3.5 h-3.5 text-accent shrink-0" />}
+                        <span>{ringText}</span>
+                        {isRingMsg && (
+                          <span className="opacity-70">· {formatMessageTime(msg.createdAt)}</span>
                         )}
                       </span>
                     </div>
