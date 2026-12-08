@@ -1,0 +1,233 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../lib/api';
+import {
+  getCurrentPushSubscription,
+  isPushSupported,
+  subscribeToPush,
+  unsubscribeFromPush,
+} from '../lib/push';
+import { soundEngine } from '../lib/sound';
+import {
+  BellIcon,
+  CloseIcon,
+  CopyIcon,
+  TrashIcon,
+  VolumeIcon,
+  VolumeMuteIcon,
+} from './Icons';
+
+interface RoomSettingsModalProps {
+  slug: string;
+  roomName: string;
+  onClose: () => void;
+  onDeleteRoom: () => void;
+}
+
+const HIDE_PREVIEW_KEY = 'duo_hide_push_preview';
+
+export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
+  slug,
+  roomName,
+  onClose,
+  onDeleteRoom,
+}) => {
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [hidePreview, setHidePreview] = useState(
+    () => localStorage.getItem(HIDE_PREVIEW_KEY) === '1'
+  );
+  const [muted, setMuted] = useState(() => soundEngine.isMuted());
+  const [volume, setVolume] = useState(() => soundEngine.getVolume());
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    getCurrentPushSubscription()
+      .then((sub) => setPushSubscribed(Boolean(sub)))
+      .catch(() => undefined);
+  }, []);
+
+  const togglePush = async () => {
+    setPushError(null);
+    setPushBusy(true);
+    try {
+      if (pushSubscribed) {
+        await unsubscribeFromPush(slug);
+        setPushSubscribed(false);
+      } else {
+        const res = await subscribeToPush(slug, hidePreview);
+        if (res.ok) {
+          setPushSubscribed(true);
+        } else {
+          setPushError(res.error || 'Could not enable notifications');
+        }
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const toggleHidePreview = async () => {
+    const next = !hidePreview;
+    setHidePreview(next);
+    localStorage.setItem(HIDE_PREVIEW_KEY, next ? '1' : '0');
+    if (pushSubscribed) {
+      await api.updatePushPreferences(slug, next).catch(() => undefined);
+    }
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    soundEngine.setMuted(next);
+    if (!next) {
+      soundEngine.play('reaction');
+    }
+  };
+
+  const handleVolumeChange = (val: number) => {
+    setVolume(val);
+    soundEngine.setVolume(val);
+    if (muted && val > 0) {
+      setMuted(false);
+      soundEngine.setMuted(false);
+    }
+  };
+
+  const copyLink = async () => {
+    await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Room settings"
+      className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-surface-lightCard dark:bg-surface-card border border-stone-200/80 dark:border-white/10 p-5 safe-bottom space-y-4 animate-pop-spring"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="font-semibold text-lg">{roomName}</h2>
+            <p className="text-xs text-stone-500 dark:text-stone-400">Room &amp; device settings</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <CloseIcon />
+          </button>
+        </div>
+
+        {/* Notifications */}
+        <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BellIcon className="w-5 h-5 text-accent shrink-0" />
+              <div>
+                <div className="text-sm font-medium">Push notifications</div>
+                <div className="text-xs text-stone-500 dark:text-stone-400">
+                  {isPushSupported()
+                    ? 'Alert when partner sends a message'
+                    : 'Install to Home Screen to enable push'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={pushBusy || !isPushSupported()}
+              onClick={togglePush}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
+                pushSubscribed
+                  ? 'bg-emerald-500/20 text-emerald-500'
+                  : 'bg-accent text-white disabled:opacity-40'
+              }`}
+            >
+              {pushBusy ? '...' : pushSubscribed ? 'Enabled' : 'Enable'}
+            </button>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 pt-2 border-t border-stone-200/70 dark:border-white/10 cursor-pointer">
+            <span className="text-xs text-stone-700 dark:text-stone-300">
+              Hide message content in notifications
+            </span>
+            <input
+              type="checkbox"
+              checked={hidePreview}
+              onChange={toggleHidePreview}
+              className="w-4 h-4 accent-[#E06D53]"
+            />
+          </label>
+
+          {pushError && (
+            <p className="text-xs text-red-500">{pushError}</p>
+          )}
+        </div>
+
+        {/* In-app sounds */}
+        <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              {muted ? (
+                <VolumeMuteIcon className="w-5 h-5 text-stone-500" />
+              ) : (
+                <VolumeIcon className="w-5 h-5 text-accent" />
+              )}
+              <span className="text-sm font-medium">In-app sounds</span>
+            </div>
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="min-h-[36px] px-3 rounded-xl bg-black/5 dark:bg-white/10 text-xs font-medium"
+            >
+              {muted ? 'Unmute' : 'Mute'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-stone-500 w-12">Volume</span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={muted ? 0 : volume}
+              onChange={(e) => handleVolumeChange(Number(e.target.value))}
+              aria-label="Sound volume"
+              className="flex-1 accent-[#E06D53]"
+            />
+          </div>
+        </div>
+
+        {/* Actions */}
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={copyLink}
+            className="w-full min-h-[44px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated hover:bg-stone-200 dark:hover:bg-white/10 flex items-center justify-center gap-2 text-sm font-medium"
+          >
+            <CopyIcon className="w-4 h-4" />
+            <span>{copied ? 'Invite link copied!' : 'Copy private invite link'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onDeleteRoom}
+            className="w-full min-h-[44px] px-4 rounded-2xl bg-red-500/10 hover:bg-red-500/20 text-red-500 flex items-center justify-center gap-2 text-sm font-medium"
+          >
+            <TrashIcon className="w-4 h-4" />
+            <span>Delete room and all data</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

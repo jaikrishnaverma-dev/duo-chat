@@ -104,4 +104,45 @@ export const api = {
       `/api/rooms/${encodeURIComponent(slug)}/messages${qs ? `?${qs}` : ''}`
     );
   },
+
+  uploadMedia: (slug: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return apiFetch<{
+      mediaType: 'image' | 'video' | 'audio';
+      url: string;
+      thumbUrl?: string;
+      mimeType: string;
+      size: number;
+      filename: string;
+    }>(`/api/rooms/${encodeURIComponent(slug)}/upload`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  getVapidPublicKey: () =>
+    apiFetch<{ enabled: boolean; publicKey: string | null }>('/api/push/vapid-public-key'),
+
+  subscribePush: (payload: {
+    roomSlug: string;
+    hidePreview: boolean;
+    subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+  }) =>
+    apiFetch<{ ok: boolean; hidePreview: boolean }>('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePushPreferences: (roomSlug: string, hidePreview: boolean) =>
+    apiFetch<{ ok: boolean; hidePreview: boolean }>('/api/push/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify({ roomSlug, hidePreview }),
+    }),
+
+  unsubscribePush: (roomSlug: string, endpoint: string) =>
+    apiFetch<{ ok: boolean }>('/api/push/subscribe', {
+      method: 'DELETE',
+      body: JSON.stringify({ roomSlug, endpoint }),
+    }),
 };

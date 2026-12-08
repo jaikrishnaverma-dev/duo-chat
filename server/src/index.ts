@@ -4,6 +4,7 @@ import { runMigrations } from './db/migrate.js';
 import { pool } from './db/pool.js';
 import { createApp } from './app.js';
 import { setupSocketServer } from './socket/index.js';
+import { sendPushToMember } from './services/push.js';
 
 async function main(): Promise<void> {
   await runMigrations();
@@ -18,7 +19,7 @@ async function main(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  socketManager = setupSocketServer(server);
+  socketManager = setupSocketServer(server, sendPushToMember);
 
   server.listen(config.PORT, () => {
     console.log(`[duo] server listening on http://localhost:${config.PORT}`);

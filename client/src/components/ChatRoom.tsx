@@ -14,10 +14,13 @@ import {
   loadOfflineQueue,
   saveDraft,
 } from '../lib/offlineQueue';
-import { ChatMessage, MemberSummary, ReactionItem } from '../lib/types';
+import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
+import { soundEngine } from '../lib/sound';
+import { InstallPrompt } from './InstallPrompt';
 import { Lightbox } from './Lightbox';
 import { MessageBubble } from './MessageBubble';
 import { extractMessageMediaItems } from './MessageContent';
+import { RoomSettingsModal } from './RoomSettingsModal';
 import {
   ChevronDownIcon,
   CloseIcon,
@@ -28,7 +31,6 @@ import {
   PaperclipIcon,
   SendIcon,
   SunIcon,
-  TrashIcon,
 } from './Icons';
 
 interface ChatRoomProps {
@@ -63,16 +65,25 @@ export function ChatRoom({
   const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
   const [nearBottom, setNearBottom] = useState(true);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
 
   const mediaItems = useMemo(() => extractMessageMediaItems(messages), [messages]);
 
   const socketRef = useRef<Socket | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordCancelRef = useRef(false);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
   const prevScrollHeightRef = useRef<number | null>(null);
@@ -305,6 +316,9 @@ export function ChatRoom({
         shouldScrollToBottomRef.current = true;
       } else {
         setUnreadCount((c) => c + 1);
+      }
+      if (!isOwn && message.type !== 'system') {
+        soundEngine.play('receive');
       }
       mergeServerMessages([message]);
       if (!isOwn && document.visibilityState === 'visible' && nearBottomRef.current) {
@@ -591,10 +605,124 @@ export function ChatRoom({
       createdAt: nowIso,
     });
     sendViaSocket({ clientId, body: trimmed, type: 'text', replyTo: replyToId });
+    soundEngine.play('send');
     navigator.vibrate?.(10);
   };
 
+  const sendMediaFile = async (file: File) => {
+    setUploadError(null);
+    setUploading(true);
+    try {
+      const uploaded = await api.uploadMedia(slug, file);
+      const payload: UploadMediaPayload = {
+        kind: 'upload',
+        mediaType: uploaded.mediaType,
+        url: uploaded.url,
+        thumbUrl: uploaded.thumbUrl,
+        mimeType: uploaded.mimeType,
+        size: uploaded.size,
+        filename: uploaded.filename,
+      };
+      const bodyStr = JSON.stringify(payload);
+      const clientId = makeClientId();
+      const nowIso = new Date().toISOString();
+      const replyToId = replyTarget ? replyTarget.id : null;
+      const optimistic: ChatMessage = {
+        id: -Math.floor(Math.random() * 1_000_000_000) - 1,
+        roomId: initialInfo.room.id || 0,
+        memberId: me.id,
+        clientId,
+        body: bodyStr,
+        type: 'media',
+        replyTo: replyToId,
+        replyPreview: null,
+        createdAt: nowIso,
+        editedAt: null,
+        deletedAt: null,
+        reactions: [],
+        receipt: { deliveredAt: null, readAt: null },
+        localStatus: 'sending',
+      };
+      shouldScrollToBottomRef.current = true;
+      setMessages((prev) => [...prev, optimistic]);
+      setReplyTarget(null);
+      enqueueOfflineMessage(slug, {
+        clientId,
+        body: bodyStr,
+        type: 'media',
+        replyTo: replyToId,
+        createdAt: nowIso,
+      });
+      sendViaSocket({ clientId, body: bodyStr, type: 'media', replyTo: replyToId });
+      soundEngine.play('send');
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setUploadError('Voice notes are not supported on this browser.');
+      return;
+    }
+    setUploadError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recordChunksRef.current = [];
+      recordCancelRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        setRecording(false);
+        setRecordingSec(0);
+        if (recordCancelRef.current || recordChunksRef.current.length === 0) return;
+        const blob = new Blob(recordChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        const ext = (recorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, {
+          type: blob.type,
+        });
+        await sendMediaFile(file);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordingSec(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSec((s) => s + 1);
+      }, 1000);
+    } catch {
+      setUploadError('Microphone permission denied.');
+    }
+  };
+
+  const stopVoiceRecording = (cancel: boolean) => {
+    recordCancelRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
   const handleToggleReaction = (messageId: number, emoji: string) => {
+    soundEngine.play('reaction');
     socketRef.current?.emit(
       'reaction:toggle',
       { messageId, emoji },
@@ -641,11 +769,10 @@ export function ChatRoom({
     await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
-    setMenuOpen(false);
   };
 
   const handleDeleteRoom = async () => {
-    setMenuOpen(false);
+    setSettingsOpen(false);
     if (!window.confirm('Delete this room and all messages permanently?')) return;
     await api.deleteRoom(slug);
     onRoomDeleted();
@@ -664,7 +791,6 @@ export function ChatRoom({
       style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
       onClick={() => {
         if (activeMenuId !== null) setActiveMenuId(null);
-        if (menuOpen) setMenuOpen(false);
       }}
     >
       {/* Minimal Header */}
@@ -710,36 +836,16 @@ export function ChatRoom({
 
           <button
             type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            aria-label="Room options"
-            aria-expanded={menuOpen}
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Room settings"
             className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-black/5 dark:hover:bg-white/10"
           >
             <MoreIcon />
           </button>
-
-          {menuOpen && (
-            <div className="absolute right-0 top-12 w-56 rounded-2xl bg-surface-lightCard dark:bg-surface-elevated shadow-xl border border-stone-200/80 dark:border-white/10 py-1.5 z-30">
-              <button
-                type="button"
-                onClick={handleCopyInvite}
-                className="w-full min-h-[44px] px-4 flex items-center gap-3 text-sm hover:bg-black/5 dark:hover:bg-white/5 text-left"
-              >
-                <CopyIcon className="w-4 h-4 text-stone-500" />
-                <span>{copiedLink ? 'Copied link' : 'Copy invite link'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteRoom}
-                className="w-full min-h-[44px] px-4 flex items-center gap-3 text-sm text-red-500 hover:bg-red-500/10 text-left"
-              >
-                <TrashIcon className="w-4 h-4" />
-                <span>Delete room &amp; data</span>
-              </button>
-            </div>
-          )}
         </div>
       </header>
+
+      <InstallPrompt />
 
       {/* Message List */}
       <div
@@ -885,6 +991,15 @@ export function ChatRoom({
 
       {/* Composer */}
       <footer className="safe-bottom shrink-0 px-3 py-2 border-t border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md">
+        {uploadError && (
+          <div className="mb-2 px-3 py-1.5 rounded-xl bg-red-500/10 text-red-500 text-xs flex items-center justify-between">
+            <span>{uploadError}</span>
+            <button type="button" onClick={() => setUploadError(null)} aria-label="Dismiss upload error">
+              <CloseIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {(replyTarget || editTarget) && (
           <div className="mb-2 px-3 py-2 rounded-2xl bg-stone-100 dark:bg-surface-elevated border-l-2 border-accent flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -918,60 +1033,111 @@ export function ChatRoom({
           </div>
         )}
 
-        <div className="flex items-end gap-1.5">
-          <button
-            type="button"
-            aria-label="Attach media"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
-          >
-            <PaperclipIcon />
-          </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,video/*,audio/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) sendMediaFile(file);
+          }}
+        />
 
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              emitTypingActivity();
-            }}
-            onBlur={stopTypingImmediately}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && (editTarget || replyTarget)) {
-                setEditTarget(null);
-                setReplyTarget(null);
-                return;
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-            placeholder={editTarget ? 'Edit message' : 'Message'}
-            aria-label="Message input"
-            className="flex-1 resize-none min-h-[44px] max-h-[128px] px-4 py-2.5 rounded-3xl bg-stone-100 dark:bg-surface-elevated text-[16px] leading-snug focus:outline-none focus:ring-2 focus:ring-accent/50"
-          />
-
-          {draft.trim().length > 0 ? (
+        {recording ? (
+          <div className="flex items-center justify-between gap-2 min-h-[44px] px-2">
             <button
               type="button"
-              onClick={handleSend}
-              aria-label={editTarget ? 'Save edited message' : 'Send message'}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-accent hover:bg-accent-hover text-white flex items-center justify-center shrink-0 transition-transform active:scale-95"
+              onClick={() => stopVoiceRecording(true)}
+              className="min-h-[44px] px-3 rounded-xl text-sm text-red-500 font-medium"
+            >
+              Cancel
+            </button>
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+              <span>
+                {Math.floor(recordingSec / 60)}:{String(recordingSec % 60).padStart(2, '0')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => stopVoiceRecording(false)}
+              aria-label="Send voice note"
+              className="min-w-[44px] min-h-[44px] rounded-full bg-accent text-white flex items-center justify-center"
             >
               <SendIcon className="w-5 h-5" />
             </button>
-          ) : (
+          </div>
+        ) : (
+          <div className="flex items-end gap-1.5">
             <button
               type="button"
-              aria-label="Record voice note"
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach photo, video, or audio"
+              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 disabled:opacity-40"
             >
-              <MicIcon />
+              <PaperclipIcon />
             </button>
-          )}
-        </div>
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                emitTypingActivity();
+              }}
+              onBlur={stopTypingImmediately}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && (editTarget || replyTarget)) {
+                  setEditTarget(null);
+                  setReplyTarget(null);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder={uploading ? 'Uploading...' : editTarget ? 'Edit message' : 'Message'}
+              aria-label="Message input"
+              className="flex-1 resize-none min-h-[44px] max-h-[128px] px-4 py-2.5 rounded-3xl bg-stone-100 dark:bg-surface-elevated text-[16px] leading-snug focus:outline-none focus:ring-2 focus:ring-accent/50"
+            />
+
+            {draft.trim().length > 0 ? (
+              <button
+                type="button"
+                onClick={handleSend}
+                aria-label={editTarget ? 'Save edited message' : 'Send message'}
+                className="min-w-[44px] min-h-[44px] rounded-full bg-accent hover:bg-accent-hover text-white flex items-center justify-center shrink-0 transition-transform active:scale-95"
+              >
+                <SendIcon className="w-5 h-5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={startVoiceRecording}
+                aria-label="Record voice note"
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 disabled:opacity-40"
+              >
+                <MicIcon />
+              </button>
+            )}
+          </div>
+        )}
       </footer>
+
+      {settingsOpen && (
+        <RoomSettingsModal
+          slug={slug}
+          roomName={initialInfo.room.name}
+          onClose={() => setSettingsOpen(false)}
+          onDeleteRoom={handleDeleteRoom}
+        />
+      )}
 
       {lightboxIndex !== null && (
         <Lightbox

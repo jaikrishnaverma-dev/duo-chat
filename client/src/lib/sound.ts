@@ -1,0 +1,106 @@
+export type SoundTone = 'send' | 'receive' | 'reaction' | 'ping';
+
+const MUTE_KEY = 'duo_sound_muted';
+const VOLUME_KEY = 'duo_sound_volume';
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private unlocked = false;
+  private muted: boolean;
+  private volume: number;
+
+  constructor() {
+    this.muted = localStorage.getItem(MUTE_KEY) === 'true';
+    const savedVol = Number(localStorage.getItem(VOLUME_KEY));
+    this.volume = Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1 ? savedVol : 0.6;
+
+    if (typeof window !== 'undefined') {
+      const unlock = () => {
+        this.unlock();
+      };
+      window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+      window.addEventListener('keydown', unlock, { once: true, passive: true });
+    }
+  }
+
+  unlock(): void {
+    if (this.unlocked) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!this.ctx) {
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => undefined);
+    }
+    this.unlocked = true;
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    localStorage.setItem(MUTE_KEY, String(muted));
+  }
+
+  getVolume(): number {
+    return this.volume;
+  }
+
+  setVolume(vol: number): void {
+    this.volume = Math.min(1, Math.max(0, vol));
+    localStorage.setItem(VOLUME_KEY, String(this.volume));
+  }
+
+  play(tone: SoundTone): void {
+    if (this.muted || this.volume <= 0) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const gainLevel = this.volume * 0.14;
+
+    if (tone === 'send') {
+      this.beep(ctx, now, 540, 680, 0.08, gainLevel * 0.75);
+    } else if (tone === 'receive') {
+      this.beep(ctx, now, 587, 784, 0.11, gainLevel);
+    } else if (tone === 'reaction') {
+      this.beep(ctx, now, 720, 960, 0.07, gainLevel * 0.7);
+    } else if (tone === 'ping') {
+      this.beep(ctx, now, 523.25, 659.25, 0.12, gainLevel);
+      this.beep(ctx, now + 0.13, 659.25, 783.99, 0.15, gainLevel);
+    }
+  }
+
+  private beep(
+    ctx: AudioContext,
+    startTime: number,
+    freqStart: number,
+    freqEnd: number,
+    duration: number,
+    peakGain: number
+  ): void {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqStart, startTime);
+    osc.frequency.exponentialRampToValueAtTime(freqEnd, startTime + duration);
+
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.02);
+  }
+}
+
+export const soundEngine = new SoundEngine();

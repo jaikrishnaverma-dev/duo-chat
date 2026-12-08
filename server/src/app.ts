@@ -9,6 +9,8 @@ import { config } from './config/env.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { createRoomsRouter, RoomsRouterHooks } from './routes/rooms.js';
 import { createMessagesRouter } from './routes/messages.js';
+import { createPushRouter } from './routes/push.js';
+import { createUploadsRouter } from './routes/uploads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -69,6 +71,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
   app.use('/api/rooms', createRoomsRouter(options.roomHooks));
   app.use('/api/rooms/:slug/messages', createMessagesRouter());
+  app.use('/api/rooms/:slug', createUploadsRouter());
+  app.use('/api/push', createPushRouter());
 
   // Serve built client in production if present
   const clientDist = path.resolve(__dirname, '../../client/dist');
