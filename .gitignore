@@ -9,3 +9,4 @@ uploads/
 .DS_Store
 coverage/
 dev-dist/
+.local-mysql/
