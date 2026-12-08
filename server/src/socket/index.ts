@@ -577,30 +577,52 @@ export function setupSocketServer(
       }
     });
 
-    socket.on('ring:ack', async (ack?: (res: unknown) => void) => {
-      try {
-        const now = Date.now();
-        const { message } = await createOrGetMessage({
-          roomId: auth.roomId,
-          memberId: auth.memberId,
-          clientId: `sys-ring-ack-${auth.memberId}-${now}`,
-          body: `${auth.memberName} is here`,
-          type: 'system',
-        });
+    socket.on(
+      'ring:ack',
+      async (
+        payloadOrAck?: { status?: 'here' | 'declined' } | ((res: unknown) => void),
+        maybeAck?: (res: unknown) => void
+      ) => {
+        const ack = typeof payloadOrAck === 'function' ? payloadOrAck : maybeAck;
+        const status =
+          typeof payloadOrAck === 'object' && payloadOrAck?.status === 'declined'
+            ? 'declined'
+            : 'here';
 
-        io.to(roomChannel).emit('message:new', { message });
-        socket.to(roomChannel).emit('ring:acknowledged', {
-          byMemberId: auth.memberId,
-          byName: auth.memberName,
-          sentAt: new Date(now).toISOString(),
-        });
+        try {
+          const now = Date.now();
+          const clientId =
+            status === 'declined'
+              ? `sys-ring-dec-${auth.memberId}-${now}`
+              : `sys-ring-ack-${auth.memberId}-${now}`;
+          const body =
+            status === 'declined'
+              ? `${auth.memberName} declined the ring`
+              : `${auth.memberName} is here`;
 
-        ack?.({ ok: true, message });
-      } catch (err) {
-        console.error('[socket] ring:ack error:', err);
-        ack?.({ ok: false, error: 'Could not acknowledge ring' });
+          const { message } = await createOrGetMessage({
+            roomId: auth.roomId,
+            memberId: auth.memberId,
+            clientId,
+            body,
+            type: 'system',
+          });
+
+          io.to(roomChannel).emit('message:new', { message });
+          socket.to(roomChannel).emit('ring:acknowledged', {
+            byMemberId: auth.memberId,
+            byName: auth.memberName,
+            status,
+            sentAt: new Date(now).toISOString(),
+          });
+
+          ack?.({ ok: true, message });
+        } catch (err) {
+          console.error('[socket] ring:ack error:', err);
+          ack?.({ ok: false, error: 'Could not acknowledge ring' });
+        }
       }
-    });
+    );
 
     socket.on('disconnect', async () => {
       const wentOffline = removePresence(auth.roomId, auth.memberId, socket.id);

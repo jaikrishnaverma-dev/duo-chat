@@ -166,15 +166,26 @@ test('Phase 4: reply, edit, delete, reactions, typing, presence, and read receip
   assert.equal(ringCooldownAck.ok, false);
 
   // Bob taps "I'm here" -> Alice receives ring:acknowledged and "Bob is here" system message
-  const aliceAckNotif = new Promise<{ byName: string }>((resolve) =>
+  const aliceAckNotif = new Promise<{ byName: string; status?: string }>((resolve) =>
     sockA.once('ring:acknowledged', resolve)
   );
   const ackRes = await new Promise<{ ok: boolean; message?: { body: string } }>((r) =>
-    sockB.emit('ring:ack', r)
+    sockB.emit('ring:ack', { status: 'here' }, r)
   );
   assert.equal(ackRes.ok, true);
   assert.equal(ackRes.message?.body, 'Bob is here');
   assert.equal((await aliceAckNotif).byName, 'Bob');
+
+  // Bob taps "Decline" -> Alice receives status 'declined' and "Bob declined the ring" system message
+  const aliceDecNotif = new Promise<{ byName: string; status?: string }>((resolve) =>
+    sockA.once('ring:acknowledged', resolve)
+  );
+  const decRes = await new Promise<{ ok: boolean; message?: { body: string } }>((r) =>
+    sockB.emit('ring:ack', { status: 'declined' }, r)
+  );
+  assert.equal(decRes.ok, true);
+  assert.equal(decRes.message?.body, 'Bob declined the ring');
+  assert.equal((await aliceDecNotif).status, 'declined');
 
   sockA.disconnect();
   sockB.disconnect();

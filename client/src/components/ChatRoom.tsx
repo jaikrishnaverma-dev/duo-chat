@@ -561,10 +561,14 @@ export function ChatRoom({
       }
     });
 
-    socket.on('ring:acknowledged', (data: { byName: string }) => {
-      soundEngine.play('ping');
-      navigator.vibrate?.([70, 40, 70]);
-      setRingFeedback(`${data.byName} is here!`);
+    socket.on('ring:acknowledged', (data: { byName: string; status?: 'here' | 'declined' }) => {
+      if (data.status === 'declined') {
+        setRingFeedback(`${data.byName} declined the ring`);
+      } else {
+        soundEngine.play('ping');
+        navigator.vibrate?.([70, 40, 70]);
+        setRingFeedback(`${data.byName} is here!`);
+      }
       window.setTimeout(() => setRingFeedback(null), 5000);
     });
 
@@ -1036,10 +1040,10 @@ export function ChatRoom({
     );
   };
 
-  const dismissIncomingRing = () => {
+  const dismissIncomingRing = (status: 'here' | 'declined') => {
     soundEngine.stopRingtone();
     setIncomingRing(null);
-    socketRef.current?.emit('ring:ack');
+    socketRef.current?.emit('ring:ack', { status });
     if (window.location.search.includes('ring=1')) {
       window.history.replaceState({}, '', `/r/${slug}`);
     }
@@ -1192,16 +1196,25 @@ export function ChatRoom({
               <div className="font-semibold text-sm truncate">
                 {incomingRing.fromName} rang you
               </div>
-              <div className="text-xs text-white/85">Tap to dismiss the ring</div>
+              <div className="text-xs text-white/85">Tap to reply or decline</div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={dismissIncomingRing}
-            className="min-h-[38px] px-3.5 rounded-xl bg-white text-accent font-semibold text-xs shrink-0"
-          >
-            I&apos;m here
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => dismissIncomingRing('declined')}
+              className="min-h-[38px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => dismissIncomingRing('here')}
+              className="min-h-[38px] px-3.5 rounded-xl bg-white text-accent font-semibold text-xs"
+            >
+              I&apos;m here
+            </button>
+          </div>
         </div>
       )}
 
@@ -1285,8 +1298,12 @@ export function ChatRoom({
               const showDay = !prev || getDayKey(prev.createdAt) !== getDayKey(msg.createdAt);
 
               if (msg.type === 'system') {
-                const isRingMsg = msg.clientId.startsWith('sys-ring-') && !msg.clientId.startsWith('sys-ring-ack-');
+                const isRingMsg =
+                  msg.clientId.startsWith('sys-ring-') &&
+                  !msg.clientId.startsWith('sys-ring-ack-') &&
+                  !msg.clientId.startsWith('sys-ring-dec-');
                 const isRingAck = msg.clientId.startsWith('sys-ring-ack-');
+                const isRingDeclined = msg.clientId.startsWith('sys-ring-dec-');
                 const ringText = isRingMsg
                   ? msg.memberId === me.id
                     ? `You rang ${partner?.name || 'partner'}`
@@ -1295,7 +1312,11 @@ export function ChatRoom({
                     ? msg.memberId === me.id
                       ? `You answered: I'm here`
                       : `${partner?.name || msg.body.replace(/ is here$/, '') || 'Partner'} is here`
-                    : msg.body;
+                    : isRingDeclined
+                      ? msg.memberId === me.id
+                        ? 'You declined the ring'
+                        : `${partner?.name || msg.body.replace(/ declined the ring$/, '') || 'Partner'} declined the ring`
+                      : msg.body;
 
                 return (
                   <React.Fragment key={msg.clientId}>
@@ -1304,8 +1325,9 @@ export function ChatRoom({
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs text-stone-700 dark:text-stone-300 bg-white/85 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
                         {isRingMsg && <PhoneRingIcon className="w-3.5 h-3.5 text-accent shrink-0" />}
                         {isRingAck && <PhoneRingIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+                        {isRingDeclined && <PhoneRingIcon className="w-3.5 h-3.5 text-red-500 shrink-0" />}
                         <span>{ringText}</span>
-                        {(isRingMsg || isRingAck) && (
+                        {(isRingMsg || isRingAck || isRingDeclined) && (
                           <span className="opacity-70">· {formatMessageTime(msg.createdAt)}</span>
                         )}
                       </span>
