@@ -553,7 +553,7 @@ export function ChatRoom({
       const isBg = lockedRef.current || document.visibilityState !== 'visible' || !document.hasFocus();
       if (isBg && Notification.permission === 'granted') {
         showLocalNotification({
-          title: `${data.fromName} is ringing you`,
+          title: `${data.fromName} rang you`,
           body: 'Come check your Duo chat 💌',
           url: `/r/${slug}?ring=1`,
           tag: `duo-ring-${slug}`,
@@ -1182,7 +1182,7 @@ export function ChatRoom({
             </span>
             <div className="min-w-0">
               <div className="font-semibold text-sm truncate">
-                {incomingRing.fromName} is ringing you
+                {incomingRing.fromName} rang you
               </div>
               <div className="text-xs text-white/85">Tap to dismiss the ring</div>
             </div>

@@ -162,8 +162,8 @@ export async function sendRingPushToMember(params: {
     subs,
     (hidePreview) =>
       JSON.stringify({
-        title: hidePreview ? params.roomName : `${params.senderName} is ringing you`,
-        body: hidePreview ? 'Someone is ringing you 🔔' : 'Come check your Duo chat 💌',
+        title: hidePreview ? params.roomName : `${params.senderName} rang you`,
+        body: hidePreview ? 'Someone rang you 🔔' : 'Come check your Duo chat 💌',
         url: `/r/${params.roomSlug}?ring=1`,
         tag: `duo-ring-${params.roomSlug}`,
         requireInteraction: true,
