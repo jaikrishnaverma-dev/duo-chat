@@ -165,6 +165,17 @@ test('Phase 4: reply, edit, delete, reactions, typing, presence, and read receip
   );
   assert.equal(ringCooldownAck.ok, false);
 
+  // Bob taps "I'm here" -> Alice receives ring:acknowledged and "Bob is here" system message
+  const aliceAckNotif = new Promise<{ byName: string }>((resolve) =>
+    sockA.once('ring:acknowledged', resolve)
+  );
+  const ackRes = await new Promise<{ ok: boolean; message?: { body: string } }>((r) =>
+    sockB.emit('ring:ack', r)
+  );
+  assert.equal(ackRes.ok, true);
+  assert.equal(ackRes.message?.body, 'Bob is here');
+  assert.equal((await aliceAckNotif).byName, 'Bob');
+
   sockA.disconnect();
   sockB.disconnect();
   await fetch(`${baseUrl}/api/rooms/${slug}`, { method: 'DELETE', headers: { Cookie: cookieAlice } });

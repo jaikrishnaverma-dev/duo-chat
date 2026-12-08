@@ -561,6 +561,13 @@ export function ChatRoom({
       }
     });
 
+    socket.on('ring:acknowledged', (data: { byName: string }) => {
+      soundEngine.play('ping');
+      navigator.vibrate?.([70, 40, 70]);
+      setRingFeedback(`${data.byName} is here!`);
+      window.setTimeout(() => setRingFeedback(null), 5000);
+    });
+
     return () => {
       soundEngine.stopRingtone();
       socket.disconnect();
@@ -1032,6 +1039,7 @@ export function ChatRoom({
   const dismissIncomingRing = () => {
     soundEngine.stopRingtone();
     setIncomingRing(null);
+    socketRef.current?.emit('ring:ack');
     if (window.location.search.includes('ring=1')) {
       window.history.replaceState({}, '', `/r/${slug}`);
     }
@@ -1277,12 +1285,17 @@ export function ChatRoom({
               const showDay = !prev || getDayKey(prev.createdAt) !== getDayKey(msg.createdAt);
 
               if (msg.type === 'system') {
-                const isRingMsg = msg.clientId.startsWith('sys-ring-');
+                const isRingMsg = msg.clientId.startsWith('sys-ring-') && !msg.clientId.startsWith('sys-ring-ack-');
+                const isRingAck = msg.clientId.startsWith('sys-ring-ack-');
                 const ringText = isRingMsg
                   ? msg.memberId === me.id
                     ? `You rang ${partner?.name || 'partner'}`
                     : `${partner?.name || msg.body.split(' rang ')[0] || 'Partner'} rang you`
-                  : msg.body;
+                  : isRingAck
+                    ? msg.memberId === me.id
+                      ? `You answered: I'm here`
+                      : `${partner?.name || msg.body.replace(/ is here$/, '') || 'Partner'} is here`
+                    : msg.body;
 
                 return (
                   <React.Fragment key={msg.clientId}>
@@ -1290,8 +1303,9 @@ export function ChatRoom({
                     <div className="py-2 text-center">
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs text-stone-700 dark:text-stone-300 bg-white/85 dark:bg-surface-card/90 shadow-sm dark:shadow-none">
                         {isRingMsg && <PhoneRingIcon className="w-3.5 h-3.5 text-accent shrink-0" />}
+                        {isRingAck && <PhoneRingIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
                         <span>{ringText}</span>
-                        {isRingMsg && (
+                        {(isRingMsg || isRingAck) && (
                           <span className="opacity-70">· {formatMessageTime(msg.createdAt)}</span>
                         )}
                       </span>

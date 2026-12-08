@@ -577,6 +577,31 @@ export function setupSocketServer(
       }
     });
 
+    socket.on('ring:ack', async (ack?: (res: unknown) => void) => {
+      try {
+        const now = Date.now();
+        const { message } = await createOrGetMessage({
+          roomId: auth.roomId,
+          memberId: auth.memberId,
+          clientId: `sys-ring-ack-${auth.memberId}-${now}`,
+          body: `${auth.memberName} is here`,
+          type: 'system',
+        });
+
+        io.to(roomChannel).emit('message:new', { message });
+        socket.to(roomChannel).emit('ring:acknowledged', {
+          byMemberId: auth.memberId,
+          byName: auth.memberName,
+          sentAt: new Date(now).toISOString(),
+        });
+
+        ack?.({ ok: true, message });
+      } catch (err) {
+        console.error('[socket] ring:ack error:', err);
+        ack?.({ ok: false, error: 'Could not acknowledge ring' });
+      }
+    });
+
     socket.on('disconnect', async () => {
       const wentOffline = removePresence(auth.roomId, auth.memberId, socket.id);
       const nowIso = new Date().toISOString();
