@@ -76,6 +76,7 @@ export function ChatRoom({
   const [unreadCount, setUnreadCount] = useState(0);
   const [nearBottom, setNearBottom] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [highlightPushOnOpen, setHighlightPushOnOpen] = useState(false);
   const [showNotifPrompt, setShowNotifPrompt] = useState(
     () =>
       isPushSupported() &&
@@ -222,6 +223,20 @@ export function ChatRoom({
     const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
     syncPushIfGranted(slug, hidePreview).catch(() => undefined);
   }, [slug]);
+
+  // On user's very first arrival in chat, auto-open Settings and highlight Push Notifications
+  useEffect(() => {
+    if (locked) return;
+    if (!isPushSupported() || Notification.permission !== 'default') return;
+    if (localStorage.getItem('duo_push_onboarding_seen') === '1') return;
+
+    const timer = window.setTimeout(() => {
+      localStorage.setItem('duo_push_onboarding_seen', '1');
+      setHighlightPushOnOpen(true);
+      setSettingsOpen(true);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [locked]);
 
   // Lock screen when user leaves the app and comes back
   useEffect(() => {
@@ -1461,11 +1476,19 @@ export function ChatRoom({
           slug={slug}
           roomName={initialInfo.room.name}
           memberName={me.name}
-          onClose={() => setSettingsOpen(false)}
+          highlightPush={highlightPushOnOpen}
+          onClose={() => {
+            setSettingsOpen(false);
+            setHighlightPushOnOpen(false);
+          }}
           onDeleteRoom={handleDeleteRoom}
           onLockNow={() => {
             sessionStorage.removeItem(`duo_unlocked_${slug}`);
             setLocked(true);
+          }}
+          onPushSubscribed={() => {
+            setShowNotifPrompt(false);
+            setHighlightPushOnOpen(false);
           }}
         />
       )}

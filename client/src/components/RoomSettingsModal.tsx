@@ -29,9 +29,11 @@ interface RoomSettingsModalProps {
   slug: string;
   roomName: string;
   memberName: string;
+  highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
+  onPushSubscribed?: () => void;
 }
 
 const HIDE_PREVIEW_KEY = 'duo_hide_push_preview';
@@ -40,9 +42,11 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   slug,
   roomName,
   memberName,
+  highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
+  onPushSubscribed,
 }) => {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -79,6 +83,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
         const res = await subscribeToPush(slug, hidePreview);
         if (res.ok) {
           setPushSubscribed(true);
+          onPushSubscribed?.();
         } else {
           setPushError(res.error || 'Could not enable notifications');
         }
@@ -186,12 +191,25 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
         </div>
 
         {/* Notifications */}
-        <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-3">
+        <div
+          className={`rounded-2xl p-3.5 space-y-3 transition-all ${
+            highlightPush && !pushSubscribed
+              ? 'bg-accent/12 dark:bg-accent/15 ring-2 ring-accent shadow-lg shadow-accent/15'
+              : 'bg-stone-100 dark:bg-surface-elevated'
+          }`}
+        >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <BellIcon className="w-5 h-5 text-accent shrink-0" />
               <div>
-                <div className="text-sm font-medium">Push notifications</div>
+                <div className="text-sm font-medium flex items-center gap-2">
+                  <span>Push notifications</span>
+                  {highlightPush && !pushSubscribed && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold leading-none">
+                      Tap Enable
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-stone-500 dark:text-stone-400">
                   {isPushSupported()
                     ? 'Alert when partner sends a message'
@@ -206,7 +224,9 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
                 pushSubscribed
                   ? 'bg-emerald-500/20 text-emerald-500'
-                  : 'bg-accent text-white disabled:opacity-40'
+                  : `bg-accent text-white disabled:opacity-40 ${
+                      highlightPush ? 'ring-2 ring-accent/50 ring-offset-2 ring-offset-surface-lightCard dark:ring-offset-surface-card animate-pulse' : ''
+                    }`
               }`}
             >
               {pushBusy ? '...' : pushSubscribed ? 'Enabled' : 'Enable'}
