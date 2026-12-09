@@ -25,6 +25,22 @@ export default defineConfig({
         orientation: 'portrait',
         start_url: '/',
         scope: '/',
+        share_target: {
+          action: '/share-target',
+          method: 'POST',
+          enctype: 'multipart/form-data',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+            files: [
+              {
+                name: 'media',
+                accept: ['image/*', 'video/*', 'audio/*'],
+              },
+            ],
+          },
+        },
         icons: [
           {
             src: '/icons/icon-192.png',

@@ -2,20 +2,58 @@
 import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { NetworkFirst } from 'workbox-strategies';
+import { savePendingShare } from './lib/shareTarget';
 
 declare let self: ServiceWorkerGlobalScope;
 
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
-// SPA navigation fallback, excluding API and Socket.io paths
+// Intercept Web Share Target POST before Workbox routing
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (url.pathname === '/share-target' && event.request.method === 'POST') {
+    event.respondWith(
+      (async () => {
+        try {
+          const formData = await event.request.formData();
+          const title = formData.get('title');
+          const text = formData.get('text');
+          const sharedUrl = formData.get('url');
+          const mediaEntries = [
+            ...formData.getAll('media'),
+            ...formData.getAll('files'),
+          ];
+          const files = mediaEntries.filter(
+            (entry): entry is File => entry instanceof File && entry.size > 0
+          );
+
+          await savePendingShare({
+            title: typeof title === 'string' ? title : undefined,
+            text: typeof text === 'string' ? text : undefined,
+            url: typeof sharedUrl === 'string' ? sharedUrl : undefined,
+            files,
+          });
+        } catch (err) {
+          console.error('[sw] share-target error:', err);
+        }
+
+        return Response.redirect('/?share=1', 303);
+      })()
+    );
+  }
+});
+
+// SPA navigation fallback, excluding API, Socket.io, and share-target paths
 const navRoute = new NavigationRoute(
   new NetworkFirst({
     cacheName: 'duo-pages',
     networkTimeoutSeconds: 3,
   }),
   {
-    denylist: [/^\/api\//, /^\/socket\.io\//],
+    denylist: [/^\/api\//, /^\/socket\.io\//, /^\/share-target/],
   }
 );
 registerRoute(navRoute);

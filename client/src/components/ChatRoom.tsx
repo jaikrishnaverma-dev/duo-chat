@@ -18,6 +18,7 @@ import {
 import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
 import { isAppLockEnabled } from '../lib/biometric';
 import { isPushSupported, showLocalNotification, subscribeToPush, syncPushIfGranted } from '../lib/push';
+import { PendingSharePayload, formatSharedText } from '../lib/shareTarget';
 import { soundEngine } from '../lib/sound';
 import { InstallPrompt } from './InstallPrompt';
 import { Lightbox } from './Lightbox';
@@ -45,6 +46,8 @@ interface ChatRoomProps {
   initialInfo: RoomInfoResponse;
   dark: boolean;
   myRoomsCount: number;
+  pendingShare?: PendingSharePayload | null;
+  onConsumePendingShare?: () => void;
   onToggleTheme: () => void;
   onGoHome: () => void;
   onRoomDeleted: () => void;
@@ -57,6 +60,8 @@ export function ChatRoom({
   initialInfo,
   dark,
   myRoomsCount,
+  pendingShare = null,
+  onConsumePendingShare,
   onToggleTheme,
   onGoHome,
   onRoomDeleted,
@@ -127,6 +132,7 @@ export function ChatRoom({
     previewUrl: string;
     mediaType: 'image' | 'video' | 'audio';
   } | null>(null);
+  const [extraSharedFiles, setExtraSharedFiles] = useState<File[]>([]);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [ringingCooldown, setRingingCooldown] = useState(false);
@@ -158,6 +164,7 @@ export function ChatRoom({
   const leftAtRef = useRef<number | null>(null);
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
+  const consumedShareIdRef = useRef<string | null>(null);
   const memberNameByIdRef = useRef(memberNameById);
   memberNameByIdRef.current = memberNameById;
 
@@ -767,11 +774,20 @@ export function ChatRoom({
     if (pendingMedia) {
       stopTypingImmediately();
       const mediaToSend = pendingMedia;
+      const queuedExtras = extraSharedFiles;
       setPendingMedia(null);
+      setExtraSharedFiles([]);
       setDraft('');
-      sendMediaFile(mediaToSend.file, trimmed || undefined).finally(() => {
-        URL.revokeObjectURL(mediaToSend.previewUrl);
-      });
+      (async () => {
+        try {
+          await sendMediaFile(mediaToSend.file, trimmed || undefined);
+          for (const extraFile of queuedExtras) {
+            await sendMediaFile(extraFile);
+          }
+        } finally {
+          URL.revokeObjectURL(mediaToSend.previewUrl);
+        }
+      })();
       return;
     }
 
@@ -839,6 +855,7 @@ export function ChatRoom({
   };
 
   const clearPendingMedia = () => {
+    setExtraSharedFiles([]);
     setPendingMedia((prev) => {
       if (prev) URL.revokeObjectURL(prev.previewUrl);
       return null;
@@ -865,6 +882,25 @@ export function ChatRoom({
     });
     textareaRef.current?.focus();
   };
+
+  useEffect(() => {
+    if (locked || !pendingShare) return;
+    if (consumedShareIdRef.current === pendingShare.id) return;
+    consumedShareIdRef.current = pendingShare.id;
+
+    if (pendingShare.files.length > 0) {
+      stageMediaFile(pendingShare.files[0]);
+      setExtraSharedFiles(pendingShare.files.slice(1));
+    }
+
+    const sharedText = formatSharedText(pendingShare);
+    if (sharedText) {
+      setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${sharedText}` : sharedText));
+      window.setTimeout(() => textareaRef.current?.focus(), 60);
+    }
+
+    onConsumePendingShare?.();
+  }, [locked, pendingShare, onConsumePendingShare]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items || []);
@@ -1604,7 +1640,10 @@ export function ChatRoom({
             )}
 
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold truncate">{pendingMedia.file.name}</div>
+              <div className="text-xs font-semibold truncate">
+                {pendingMedia.file.name}
+                {extraSharedFiles.length > 0 ? ` (+${extraSharedFiles.length} more)` : ''}
+              </div>
               <div className="text-[11px] text-stone-500 dark:text-stone-400">
                 {(pendingMedia.file.size / 1024).toFixed(0)} KB · Ready to send
               </div>

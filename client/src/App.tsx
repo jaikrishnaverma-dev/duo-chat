@@ -1,12 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, MyRoomSummary, RoomInfoResponse } from './lib/api';
 import { formatLastSeen } from './lib/format';
+import {
+  PendingSharePayload,
+  clearPendingShare,
+  formatSharedText,
+  getPendingShare,
+  savePendingShare,
+} from './lib/shareTarget';
 import { ChatRoom } from './components/ChatRoom';
 import {
   CloseIcon,
   HeartOutlineIcon,
   LockIcon,
   MoonIcon,
+  SendIcon,
   SunIcon,
 } from './components/Icons';
 
@@ -44,6 +52,42 @@ export function App() {
 
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
   const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
+  const [pendingShare, setPendingShare] = useState<PendingSharePayload | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadShare = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const qTitle = params.get('title') || undefined;
+      const qText = params.get('text') || undefined;
+      const qUrl = params.get('url') || undefined;
+      const hasShareFlag = params.get('share') === '1';
+
+      if (qTitle || qText || qUrl) {
+        const saved = await savePendingShare({ title: qTitle, text: qText, url: qUrl });
+        if (active) setPendingShare(saved);
+        window.history.replaceState({}, '', window.location.pathname);
+        return;
+      }
+
+      const stored = await getPendingShare().catch(() => null);
+      if (active && stored) {
+        setPendingShare(stored);
+      }
+      if (hasShareFlag) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    };
+    loadShare();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleClearPendingShare = useCallback(() => {
+    setPendingShare(null);
+    clearPendingShare().catch(() => undefined);
+  }, []);
 
   const refreshMyRooms = useCallback(async () => {
     try {
@@ -95,6 +139,8 @@ export function App() {
           slug={slug}
           dark={dark}
           myRoomsCount={myRooms.length}
+          pendingShare={pendingShare}
+          onConsumePendingShare={handleClearPendingShare}
           onToggleTheme={() => setDark((d) => !d)}
           onExit={() => {
             refreshMyRooms();
@@ -106,6 +152,8 @@ export function App() {
         <CreateRoomScreen
           dark={dark}
           myRooms={myRooms}
+          pendingShare={pendingShare}
+          onClearPendingShare={handleClearPendingShare}
           onToggleTheme={() => setDark((d) => !d)}
           onOpenRoom={(roomSlug) => navigate(`/r/${roomSlug}`)}
           onForgetRoom={handleForgetRoom}
@@ -122,6 +170,8 @@ export function App() {
 interface CreateRoomScreenProps {
   dark: boolean;
   myRooms: MyRoomSummary[];
+  pendingShare: PendingSharePayload | null;
+  onClearPendingShare: () => void;
   onToggleTheme: () => void;
   onOpenRoom: (slug: string) => void;
   onForgetRoom: (slug: string) => void;
@@ -131,6 +181,8 @@ interface CreateRoomScreenProps {
 function CreateRoomScreen({
   dark,
   myRooms,
+  pendingShare,
+  onClearPendingShare,
   onToggleTheme,
   onOpenRoom,
   onForgetRoom,
@@ -143,6 +195,20 @@ function CreateRoomScreen({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(myRooms.length === 0);
+  const [sharePreviewUrl, setSharePreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const firstFile = pendingShare?.files?.[0];
+    if (!firstFile || (!firstFile.type.startsWith('image/') && !firstFile.type.startsWith('video/'))) {
+      setSharePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(firstFile);
+    setSharePreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pendingShare]);
+
+  const sharedTextPreview = pendingShare ? formatSharedText(pendingShare) : '';
 
   useEffect(() => {
     if (myRooms.length === 0) {
@@ -185,10 +251,71 @@ function CreateRoomScreen({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center gap-4">
+        {pendingShare && (
+          <section className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-4 shadow-sm border-2 border-accent/60">
+            <div className="flex items-start justify-between gap-2 mb-2.5">
+              <div>
+                <h2 className="text-base font-semibold text-accent flex items-center gap-1.5">
+                  <SendIcon className="w-4 h-4" />
+                  <span>Share to a Duo chat</span>
+                </h2>
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  {myRooms.length > 0
+                    ? 'Tap a room below to stage and send this content.'
+                    : 'Create or open a room first — your shared item is ready.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClearPendingShare}
+                aria-label="Cancel shared content"
+                className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-stone-100/90 dark:bg-surface-elevated p-3 flex items-center gap-3">
+              {sharePreviewUrl && pendingShare.files[0]?.type.startsWith('image/') && (
+                <img
+                  src={sharePreviewUrl}
+                  alt={pendingShare.files[0].name}
+                  className="w-14 h-14 rounded-xl object-cover shrink-0 bg-black/10"
+                />
+              )}
+              {sharePreviewUrl && pendingShare.files[0]?.type.startsWith('video/') && (
+                <video
+                  src={sharePreviewUrl}
+                  muted
+                  playsInline
+                  className="w-14 h-14 rounded-xl object-cover shrink-0 bg-black"
+                />
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                {pendingShare.files.length > 0 && (
+                  <div className="text-xs font-semibold truncate">
+                    {pendingShare.files[0].name}
+                    {pendingShare.files.length > 1
+                      ? ` (+${pendingShare.files.length - 1} more)`
+                      : ''}
+                  </div>
+                )}
+                {sharedTextPreview && (
+                  <p className="text-xs text-stone-700 dark:text-stone-300 line-clamp-3 break-words whitespace-pre-wrap">
+                    {sharedTextPreview}
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
         {myRooms.length > 0 && (
           <section className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-5 shadow-sm border border-stone-200/80 dark:border-white/10">
             <div className="flex items-center justify-between mb-3">
-              <h1 className="text-lg font-semibold tracking-tight">Your chats</h1>
+              <h1 className="text-lg font-semibold tracking-tight">
+                {pendingShare ? 'Choose room to send to' : 'Your chats'}
+              </h1>
               <span className="text-xs text-stone-500 dark:text-stone-400">
                 {myRooms.length} {myRooms.length === 1 ? 'room' : 'rooms'}
               </span>
@@ -198,7 +325,11 @@ function CreateRoomScreen({
               {myRooms.map((r) => (
                 <div
                   key={r.slug}
-                  className="flex items-center gap-2 rounded-2xl bg-stone-100/80 dark:bg-surface-elevated p-2 pr-1.5 hover:bg-accent/10 dark:hover:bg-accent/15 transition-colors"
+                  className={`flex items-center gap-2 rounded-2xl p-2 pr-1.5 transition-colors ${
+                    pendingShare
+                      ? 'bg-accent/10 dark:bg-accent/15 border border-accent/40 hover:bg-accent/20'
+                      : 'bg-stone-100/80 dark:bg-surface-elevated hover:bg-accent/10 dark:hover:bg-accent/15'
+                  }`}
                 >
                   <button
                     type="button"
@@ -221,6 +352,11 @@ function CreateRoomScreen({
                         {formatLastSeen(r.lastActivityAt).replace('last seen ', 'active ')}
                       </div>
                     </div>
+                    {pendingShare && (
+                      <span className="px-2.5 py-1 rounded-xl bg-accent text-white text-xs font-semibold shrink-0">
+                        Send here
+                      </span>
+                    )}
                   </button>
 
                   <button
@@ -388,6 +524,8 @@ interface RoomGateProps {
   slug: string;
   dark: boolean;
   myRoomsCount: number;
+  pendingShare: PendingSharePayload | null;
+  onConsumePendingShare: () => void;
   onToggleTheme: () => void;
   onExit: () => void;
   onJoinedOrLoaded: () => void;
@@ -397,6 +535,8 @@ function RoomGate({
   slug,
   dark,
   myRoomsCount,
+  pendingShare,
+  onConsumePendingShare,
   onToggleTheme,
   onExit,
   onJoinedOrLoaded,
@@ -487,6 +627,8 @@ function RoomGate({
         initialInfo={info}
         dark={dark}
         myRoomsCount={myRoomsCount}
+        pendingShare={pendingShare}
+        onConsumePendingShare={onConsumePendingShare}
         onToggleTheme={onToggleTheme}
         onGoHome={onExit}
         onRoomDeleted={onExit}
