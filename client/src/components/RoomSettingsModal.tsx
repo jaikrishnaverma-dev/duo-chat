@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { MemberSummary } from '../lib/types';
 import {
   getCurrentPushSubscription,
   isPushSupported,
@@ -29,11 +30,20 @@ interface RoomSettingsModalProps {
   slug: string;
   roomName: string;
   memberName: string;
+  isCreator?: boolean;
+  members?: MemberSummary[];
+  maxMembers?: number;
+  allowExtraMembers?: boolean;
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
   onPushSubscribed?: () => void;
+  onRoomSettingsUpdated?: (update: {
+    maxMembers: number;
+    allowExtraMembers: boolean;
+    memberCount: number;
+  }) => void;
 }
 
 const HIDE_PREVIEW_KEY = 'duo_hide_push_preview';
@@ -42,16 +52,23 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   slug,
   roomName,
   memberName,
+  isCreator = false,
+  members = [],
+  maxMembers = 2,
+  allowExtraMembers = false,
   highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
   onPushSubscribed,
+  onRoomSettingsUpdated,
 }) => {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [capBusy, setCapBusy] = useState(false);
+  const [capError, setCapError] = useState<string | null>(null);
   const [hidePreview, setHidePreview] = useState(
     () => localStorage.getItem(HIDE_PREVIEW_KEY) === '1'
   );
@@ -163,6 +180,24 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const toggleExtraMembers = async () => {
+    setCapBusy(true);
+    setCapError(null);
+    try {
+      const next = !allowExtraMembers;
+      const res = await api.updateRoomSettings(slug, { allowExtraMembers: next });
+      onRoomSettingsUpdated?.({
+        maxMembers: res.maxMembers,
+        allowExtraMembers: res.allowExtraMembers,
+        memberCount: res.memberCount,
+      });
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not update room capacity');
+    } finally {
+      setCapBusy(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -172,7 +207,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-surface-lightCard dark:bg-surface-card border border-stone-200/80 dark:border-white/10 p-5 safe-bottom space-y-4 animate-pop-spring"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-surface-lightCard dark:bg-surface-card border border-stone-200/80 dark:border-white/10 p-5 safe-bottom space-y-4 animate-pop-spring"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -349,6 +384,58 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               Lock room now
             </button>
           )}
+        </div>
+
+        {/* Room members & invite capacity */}
+        <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium">
+                Room members ({members.length} / {maxMembers})
+              </div>
+              <div className="text-xs text-stone-500 dark:text-stone-400">
+                {allowExtraMembers
+                  ? 'Extra people with the link & password can join'
+                  : members.length >= maxMembers
+                    ? 'Locked — no new members can join'
+                    : 'Private 2-person room'}
+              </div>
+            </div>
+          </div>
+
+          {members.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {members.map((m) => (
+                <span
+                  key={m.id}
+                  className="px-2.5 py-0.5 rounded-full text-xs bg-black/5 dark:bg-white/10 text-stone-700 dark:text-stone-200"
+                >
+                  {m.name}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {isCreator ? (
+            <label className="flex items-center justify-between gap-3 pt-2 border-t border-stone-200/70 dark:border-white/10 cursor-pointer">
+              <span className="text-xs text-stone-700 dark:text-stone-300">
+                Allow extra members to join via link
+              </span>
+              <input
+                type="checkbox"
+                disabled={capBusy}
+                checked={allowExtraMembers}
+                onChange={toggleExtraMembers}
+                aria-label="Allow extra members to join via link"
+                className="w-4 h-4 accent-[#7C3AED]"
+              />
+            </label>
+          ) : (
+            <p className="text-[11px] text-stone-500 dark:text-stone-400 pt-1 border-t border-stone-200/70 dark:border-white/10">
+              Only the room creator can allow or lock extra joins.
+            </p>
+          )}
+          {capError && <p className="text-xs text-red-500">{capError}</p>}
         </div>
 
         {/* Actions */}

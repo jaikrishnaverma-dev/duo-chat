@@ -15,6 +15,8 @@ async function main(): Promise<void> {
       onRoomDeleted: (slug) => socketManager?.emitRoomDeleted(slug),
       onPartnerJoined: (slug, partner, systemMessageId) =>
         socketManager?.emitPartnerJoined(slug, partner, systemMessageId),
+      onRoomUpdated: (slug, update, systemMessageId) =>
+        socketManager?.emitRoomUpdated(slug, update, systemMessageId),
     },
   });
 

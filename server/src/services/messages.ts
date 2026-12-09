@@ -85,12 +85,12 @@ export async function hydrateMessages(
     new Set(rows.map((r) => r.reply_to).filter((v): v is number => v !== null))
   );
 
-  // Fetch partner id for receipt lookup
+  // Fetch all room member ids for multi-member receipt aggregation
   const [memberRows] = await pool.query<RowDataPacket[]>(
-    'SELECT id FROM members WHERE room_id = ?',
+    'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC',
     [roomId]
   );
-  const partnerId = memberRows.map((m) => Number(m.id)).find((id) => id !== viewerMemberId) ?? null;
+  const memberIds = memberRows.map((m) => Number(m.id));
 
   // Fetch reactions
   const [reactionRows] = await pool.query<RowDataPacket[]>(
@@ -141,11 +141,24 @@ export async function hydrateMessages(
   return rows.map((row) => {
     const id = Number(row.id);
     const senderId = Number(row.member_id);
-    const receiptRecipientId = senderId === viewerMemberId ? partnerId : viewerMemberId;
-    const receipt =
-      receiptRecipientId !== null
-        ? receiptsMap.get(`${id}:${receiptRecipientId}`) || { deliveredAt: null, readAt: null }
-        : { deliveredAt: null, readAt: null };
+    let receipt: ReceiptDTO = { deliveredAt: null, readAt: null };
+    if (senderId === viewerMemberId) {
+      let earliestDelivered: string | null = null;
+      let earliestRead: string | null = null;
+      for (const recipientId of memberIds) {
+        if (recipientId === senderId) continue;
+        const r = receiptsMap.get(`${id}:${recipientId}`);
+        if (r?.deliveredAt && (!earliestDelivered || r.deliveredAt < earliestDelivered)) {
+          earliestDelivered = r.deliveredAt;
+        }
+        if (r?.readAt && (!earliestRead || r.readAt < earliestRead)) {
+          earliestRead = r.readAt;
+        }
+      }
+      receipt = { deliveredAt: earliestDelivered, readAt: earliestRead };
+    } else {
+      receipt = receiptsMap.get(`${id}:${viewerMemberId}`) || { deliveredAt: null, readAt: null };
+    }
 
     return {
       id,

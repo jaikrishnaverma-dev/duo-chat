@@ -1,4 +1,4 @@
-import { ChatMessage } from './types';
+import { ChatMessage, MemberSummary } from './types';
 
 export interface MyRoomSummary {
   id: number;
@@ -8,6 +8,8 @@ export interface MyRoomSummary {
   memberName: string;
   partnerName: string | null;
   memberCount: number;
+  maxMembers?: number;
+  allowExtraMembers?: boolean;
   lastActivityAt: string;
 }
 
@@ -17,7 +19,10 @@ export interface RoomInfoResponse {
     slug: string;
     name: string;
     memberCount: number;
+    maxMembers?: number;
+    allowExtraMembers?: boolean;
     isFull: boolean;
+    isCreator?: boolean;
     createdAt?: string;
   };
   isMember: boolean;
@@ -26,12 +31,8 @@ export interface RoomInfoResponse {
     name: string;
     joinedAt?: string;
   };
-  partner?: {
-    id: number;
-    name: string;
-    joinedAt?: string;
-    lastSeenAt?: string | null;
-  } | null;
+  partner?: MemberSummary | null;
+  members?: MemberSummary[];
 }
 
 export interface CreateRoomResult {
@@ -40,7 +41,10 @@ export interface CreateRoomResult {
     slug: string;
     name: string;
     memberCount: number;
+    maxMembers?: number;
+    allowExtraMembers?: boolean;
     isFull: boolean;
+    isCreator?: boolean;
   };
   member: {
     id: number;
@@ -55,6 +59,8 @@ export interface JoinRoomResult {
     slug: string;
     name: string;
     memberCount?: number;
+    maxMembers?: number;
+    allowExtraMembers?: boolean;
     isFull?: boolean;
   };
   member: {
@@ -93,9 +99,26 @@ export const api = {
       method: 'POST',
     }),
 
-  createRoom: (payload: { roomName: string; memberName: string; password: string }) =>
+  createRoom: (payload: {
+    roomName: string;
+    memberName: string;
+    password: string;
+    allowExtraMembers?: boolean;
+  }) =>
     apiFetch<CreateRoomResult>('/api/rooms', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRoomSettings: (slug: string, payload: { allowExtraMembers: boolean }) =>
+    apiFetch<{
+      ok: boolean;
+      maxMembers: number;
+      allowExtraMembers: boolean;
+      memberCount: number;
+      isFull: boolean;
+    }>(`/api/rooms/${encodeURIComponent(slug)}/settings`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 

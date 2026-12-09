@@ -25,6 +25,8 @@ test.before(async () => {
       onRoomDeleted: (slug) => socketMgr?.emitRoomDeleted(slug),
       onPartnerJoined: (slug, partner, sysId) =>
         socketMgr?.emitPartnerJoined(slug, partner, sysId),
+      onRoomUpdated: (slug, upd, sysId) =>
+        socketMgr?.emitRoomUpdated(slug, upd, sysId),
     },
   });
   server = http.createServer(app);
@@ -142,6 +144,108 @@ test('Phase 2: realtime chat, idempotent clientId, encrypted DB storage, and his
 
   sockAlice.disconnect();
   sockBob.disconnect();
+
+  await fetch(`${baseUrl}/api/rooms/${slug}`, {
+    method: 'DELETE',
+    headers: { Cookie: cookieAlice },
+  });
+});
+
+test('Phase 2b: 3-member realtime chat & room:updated broadcast', async () => {
+  const r1 = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roomName: 'Trio Room',
+      memberName: 'Alice',
+      password: 'password123',
+      allowExtraMembers: true,
+    }),
+  });
+  assert.equal(r1.status, 201);
+  const d1 = await r1.json();
+  assert.equal(d1.room.allowExtraMembers, true);
+  const slug = d1.room.slug;
+  const cookieAlice = extractCookies(r1);
+
+  const r2 = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Bob', password: 'password123' }),
+  });
+  assert.equal(r2.status, 200);
+  const cookieBob = extractCookies(r2);
+
+  const r3 = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Carol', password: 'password123' }),
+  });
+  assert.equal(r3.status, 200);
+  const cookieCarol = extractCookies(r3);
+
+  const sockAlice = ioClient(baseUrl, {
+    auth: { slug },
+    extraHeaders: { Cookie: cookieAlice },
+    transports: ['websocket'],
+  });
+  const sockBob = ioClient(baseUrl, {
+    auth: { slug },
+    extraHeaders: { Cookie: cookieBob },
+    transports: ['websocket'],
+  });
+  const sockCarol = ioClient(baseUrl, {
+    auth: { slug },
+    extraHeaders: { Cookie: cookieCarol },
+    transports: ['websocket'],
+  });
+
+  await Promise.all([
+    new Promise<void>((res, rej) => {
+      sockAlice.on('connect', res);
+      sockAlice.on('connect_error', rej);
+    }),
+    new Promise<void>((res, rej) => {
+      sockBob.on('connect', res);
+      sockBob.on('connect_error', rej);
+    }),
+    new Promise<void>((res, rej) => {
+      sockCarol.on('connect', res);
+      sockCarol.on('connect_error', rej);
+    }),
+  ]);
+
+  const joinC = await new Promise<{ ok: boolean; members?: Array<{ name: string }> }>((res) =>
+    sockCarol.emit('join_room', { focused: true }, res)
+  );
+  assert.equal(joinC.ok, true);
+  assert.equal(joinC.members?.length, 3);
+  await Promise.all([
+    new Promise((res) => sockAlice.emit('join_room', { focused: true }, res)),
+    new Promise((res) => sockBob.emit('join_room', { focused: true }, res)),
+  ]);
+
+  const bobMsg = new Promise<{ message: { body: string } }>((res) =>
+    sockBob.once('message:new', res)
+  );
+  const carolMsg = new Promise<{ message: { body: string } }>((res) =>
+    sockCarol.once('message:new', res)
+  );
+
+  await new Promise((res) =>
+    sockAlice.emit(
+      'message:send',
+      { clientId: 'trio-msg-1', body: 'Welcome to the trio!', type: 'text' },
+      res
+    )
+  );
+
+  assert.equal((await bobMsg).message.body, 'Welcome to the trio!');
+  assert.equal((await carolMsg).message.body, 'Welcome to the trio!');
+
+  sockAlice.disconnect();
+  sockBob.disconnect();
+  sockCarol.disconnect();
 
   await fetch(`${baseUrl}/api/rooms/${slug}`, {
     method: 'DELETE',

@@ -135,3 +135,103 @@ test('Phase 1: create room, 2-member lock, 5-attempt lockout, and room delete', 
   const afterDel = await fetch(`${baseUrl}/api/rooms/${slug2}`);
   assert.equal(afterDel.status, 404);
 });
+
+test('Phase 1b: creator opt-in allows extra members and locks cleanly without kicking existing ones', async () => {
+  // 1. Default 2-person room created by Alice
+  const createRes = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roomName: 'Flexible Room',
+      memberName: 'Alice',
+      password: 'group-secret-password',
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const createData = await createRes.json();
+  assert.equal(createData.room.maxMembers, 2);
+  assert.equal(createData.room.allowExtraMembers, false);
+  const slug = createData.room.slug;
+  const aliceCookie = extractCookies(createRes);
+
+  // 2. Bob joins (now 2/2, full)
+  const bobJoin = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Bob', password: 'group-secret-password' }),
+  });
+  assert.equal(bobJoin.status, 200);
+  const bobCookie = extractCookies(bobJoin);
+
+  // 3. Carol blocked initially
+  const carolBlocked = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Carol', password: 'group-secret-password' }),
+  });
+  assert.equal(carolBlocked.status, 403);
+
+  // 4. Non-creator (Bob) cannot open room for extra members
+  const nonCreatorToggle = await fetch(`${baseUrl}/api/rooms/${slug}/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: bobCookie },
+    body: JSON.stringify({ allowExtraMembers: true }),
+  });
+  assert.equal(nonCreatorToggle.status, 403);
+
+  // 5. Creator (Alice) enables extra members
+  const creatorOpen = await fetch(`${baseUrl}/api/rooms/${slug}/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+    body: JSON.stringify({ allowExtraMembers: true }),
+  });
+  assert.equal(creatorOpen.status, 200);
+  const openData = await creatorOpen.json();
+  assert.equal(openData.allowExtraMembers, true);
+  assert.equal(openData.isFull, false);
+  assert.ok(openData.maxMembers > 2);
+
+  // 6. Carol can now join via shared link & password
+  const carolJoin = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Carol', password: 'group-secret-password' }),
+  });
+  assert.equal(carolJoin.status, 200);
+  const carolData = await carolJoin.json();
+  assert.equal(carolData.room.memberCount, 3);
+  assert.equal(carolData.room.isFull, false);
+
+  // 7. Alice info includes all 3 members + isCreator
+  const infoRes = await fetch(`${baseUrl}/api/rooms/${slug}`, {
+    headers: { Cookie: aliceCookie },
+  });
+  assert.equal(infoRes.status, 200);
+  const infoData = await infoRes.json();
+  assert.equal(infoData.room.isCreator, true);
+  assert.equal(infoData.members.length, 3);
+
+  // 8. Creator locks room to new members; Dave is blocked, existing 3 stay
+  const creatorLock = await fetch(`${baseUrl}/api/rooms/${slug}/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+    body: JSON.stringify({ allowExtraMembers: false }),
+  });
+  assert.equal(creatorLock.status, 200);
+  const lockData = await creatorLock.json();
+  assert.equal(lockData.allowExtraMembers, false);
+  assert.equal(lockData.maxMembers, 3);
+  assert.equal(lockData.isFull, true);
+
+  const daveBlocked = await fetch(`${baseUrl}/api/rooms/${slug}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: 'Dave', password: 'group-secret-password' }),
+  });
+  assert.equal(daveBlocked.status, 403);
+
+  await fetch(`${baseUrl}/api/rooms/${slug}`, {
+    method: 'DELETE',
+    headers: { Cookie: aliceCookie },
+  });
+});

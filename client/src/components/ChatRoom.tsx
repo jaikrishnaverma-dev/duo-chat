@@ -62,9 +62,37 @@ export function ChatRoom({
   onRoomDeleted,
 }: ChatRoomProps) {
   const me = initialInfo.me!;
-  const [partner, setPartner] = useState<MemberSummary | null>(initialInfo.partner ?? null);
-  const [partnerOnline, setPartnerOnline] = useState(false);
-  const [partnerTyping, setPartnerTyping] = useState(false);
+  const [members, setMembers] = useState<MemberSummary[]>(() => {
+    if (initialInfo.members && initialInfo.members.length > 0) {
+      return initialInfo.members;
+    }
+    return initialInfo.partner ? [initialInfo.me!, initialInfo.partner] : [initialInfo.me!];
+  });
+  const [onlineMemberIds, setOnlineMemberIds] = useState<number[]>([]);
+  const [typingMemberIds, setTypingMemberIds] = useState<number[]>([]);
+  const [roomMaxMembers, setRoomMaxMembers] = useState<number>(initialInfo.room.maxMembers ?? 2);
+  const [roomAllowExtra, setRoomAllowExtra] = useState<boolean>(
+    initialInfo.room.allowExtraMembers ?? false
+  );
+  const isCreator = Boolean(initialInfo.room.isCreator);
+
+  const otherMembers = useMemo(
+    () => members.filter((m) => m.id !== me.id),
+    [members, me.id]
+  );
+  const partner = otherMembers[0] ?? null;
+  const partnerOnline = useMemo(
+    () => otherMembers.some((m) => onlineMemberIds.includes(m.id)),
+    [otherMembers, onlineMemberIds]
+  );
+  const partnerTyping = typingMemberIds.length > 0;
+  const memberNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of members) {
+      map.set(m.id, m.name);
+    }
+    return map;
+  }, [members]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -130,8 +158,8 @@ export function ChatRoom({
   const leftAtRef = useRef<number | null>(null);
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
-  const partnerNameRef = useRef<string>(initialInfo.partner?.name || initialInfo.room.name);
-  partnerNameRef.current = partner?.name || initialInfo.room.name;
+  const memberNameByIdRef = useRef(memberNameById);
+  memberNameByIdRef.current = memberNameById;
 
   // Typing throttle/debounce timers
   const lastTypingSentRef = useRef<number>(0);
@@ -382,12 +410,19 @@ export function ChatRoom({
         ok: boolean;
         onlineMemberIds?: number[];
         partner?: MemberSummary | null;
+        members?: MemberSummary[];
       }) => {
         if (!ack?.ok) return;
         setConnected(true);
-        if (ack.partner) {
-          setPartner(ack.partner);
-          setPartnerOnline(Boolean(ack.onlineMemberIds?.includes(ack.partner.id)));
+        if (ack.onlineMemberIds) {
+          setOnlineMemberIds(ack.onlineMemberIds);
+        }
+        if (ack.members && ack.members.length > 0) {
+          setMembers(ack.members);
+        } else if (ack.partner) {
+          setMembers((prev) =>
+            prev.some((m) => m.id === ack.partner!.id) ? prev : [...prev, ack.partner!]
+          );
         }
         if (maxServerIdRef.current > 0) {
           api
@@ -438,8 +473,10 @@ export function ChatRoom({
               previewBody = 'Sent media';
             }
           }
+          const senderTitle =
+            memberNameByIdRef.current.get(message.memberId) || initialInfo.room.name;
           showLocalNotification({
-            title: hidePreview ? initialInfo.room.name : partnerNameRef.current,
+            title: hidePreview ? initialInfo.room.name : senderTitle,
             body: hidePreview ? 'New message 💌' : previewBody,
             url: `/r/${slug}`,
             tag: `duo-msg-${message.id}`,
@@ -494,13 +531,13 @@ export function ChatRoom({
 
       if (typing) {
         showTypingDelayRef.current = window.setTimeout(() => {
-          setPartnerTyping(true);
+          setTypingMemberIds((prev) => (prev.includes(memberId) ? prev : [...prev, memberId]));
           hideTypingTimerRef.current = window.setTimeout(() => {
-            setPartnerTyping(false);
+            setTypingMemberIds((prev) => prev.filter((id) => id !== memberId));
           }, 3000);
         }, 300);
       } else {
-        setPartnerTyping(false);
+        setTypingMemberIds((prev) => prev.filter((id) => id !== memberId));
       }
     });
 
@@ -532,15 +569,42 @@ export function ChatRoom({
       lastSeenAt?: string;
     }) => {
       if (data.memberId === me.id) return;
-      setPartnerOnline(data.online);
-      setPartner((prev) =>
-        prev ? { ...prev, lastSeenAt: data.lastSeenAt ?? prev.lastSeenAt } : prev
-      );
+      setOnlineMemberIds((prev) => {
+        if (data.online) {
+          return prev.includes(data.memberId) ? prev : [...prev, data.memberId];
+        }
+        return prev.filter((id) => id !== data.memberId);
+      });
+      if (data.lastSeenAt) {
+        setMembers((prev) =>
+          prev.map((m) => (m.id === data.memberId ? { ...m, lastSeenAt: data.lastSeenAt } : m))
+        );
+      }
     });
 
-    socket.on('partner:joined', (data: { partner: MemberSummary }) => {
-      setPartner(data.partner);
-      setPartnerOnline(true);
+    socket.on('partner:joined', (data: {
+      partner: MemberSummary;
+      memberCount?: number;
+      maxMembers?: number;
+      allowExtraMembers?: boolean;
+    }) => {
+      setMembers((prev) =>
+        prev.some((m) => m.id === data.partner.id) ? prev : [...prev, data.partner]
+      );
+      setOnlineMemberIds((prev) =>
+        prev.includes(data.partner.id) ? prev : [...prev, data.partner.id]
+      );
+      if (typeof data.maxMembers === 'number') setRoomMaxMembers(data.maxMembers);
+      if (typeof data.allowExtraMembers === 'boolean') setRoomAllowExtra(data.allowExtraMembers);
+    });
+
+    socket.on('room:updated', (data: {
+      maxMembers: number;
+      allowExtraMembers: boolean;
+      memberCount: number;
+    }) => {
+      setRoomMaxMembers(data.maxMembers);
+      setRoomAllowExtra(data.allowExtraMembers);
     });
 
     socket.on('room:deleted', () => {
@@ -1014,8 +1078,9 @@ export function ChatRoom({
 
   const handleRingPartner = () => {
     if (ringingCooldown || !socketRef.current?.connected) return;
+    const ringLabel = otherMembers.length > 1 ? 'everyone' : partner?.name || 'partner';
     setRingingCooldown(true);
-    setRingFeedback(`Ringing ${partner?.name || 'partner'}...`);
+    setRingFeedback(`Ringing ${ringLabel}...`);
     soundEngine.play('ping');
     navigator.vibrate?.([80, 40, 80]);
 
@@ -1026,12 +1091,12 @@ export function ChatRoom({
           setRingFeedback(ack?.error || 'Could not ring right now');
           setRingingCooldown(false);
         } else if (ack.pushed && ack.pushed > 0) {
-          setRingFeedback(`Ringing ${partner?.name || 'partner'} (urgent push sent)`);
+          setRingFeedback(`Ringing ${ringLabel} (urgent push sent)`);
         } else if (ack.online) {
-          setRingFeedback(`Ringing ${partner?.name || 'partner'} in app`);
+          setRingFeedback(`Ringing ${ringLabel} in app`);
         } else {
           setRingFeedback(
-            `${partner?.name || 'Partner'} hasn't enabled notifications yet`
+            `${otherMembers.length > 1 ? 'Members haven’t' : `${partner?.name || 'Partner'} hasn’t`} enabled notifications yet`
           );
         }
         window.setTimeout(() => setRingFeedback(null), 4000);
@@ -1113,7 +1178,9 @@ export function ChatRoom({
           </button>
 
           <div className="relative w-10 h-10 rounded-full bg-accent/15 text-accent flex items-center justify-center font-semibold text-sm shrink-0">
-            {(partner?.name || initialInfo.room.name).slice(0, 1).toUpperCase()}
+            {(members.length > 2 ? initialInfo.room.name : partner?.name || initialInfo.room.name)
+              .slice(0, 1)
+              .toUpperCase()}
             {partner && (
               <span
                 className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-surface-lightCard dark:border-surface-card ${
@@ -1124,7 +1191,11 @@ export function ChatRoom({
           </div>
           <div className="min-w-0">
             <h1 className="font-semibold text-base leading-tight truncate">
-              {partner ? partner.name : initialInfo.room.name}
+              {members.length > 2
+                ? initialInfo.room.name
+                : partner
+                  ? partner.name
+                  : initialInfo.room.name}
             </h1>
             <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
               {!connected
@@ -1132,10 +1203,14 @@ export function ChatRoom({
                 : !partner
                   ? 'Waiting for partner to join'
                   : partnerTyping
-                    ? 'typing...'
-                    : partnerOnline
-                      ? 'online'
-                      : formatLastSeen(partner.lastSeenAt)}
+                    ? members.length > 2
+                      ? `${typingMemberIds.map((id) => memberNameById.get(id) || 'Someone').join(', ')} typing...`
+                      : 'typing...'
+                    : members.length > 2
+                      ? `${otherMembers.filter((m) => onlineMemberIds.includes(m.id)).length + 1} of ${members.length} online`
+                      : partnerOnline
+                        ? 'online'
+                        : formatLastSeen(partner.lastSeenAt)}
             </p>
           </div>
         </div>
@@ -1146,8 +1221,8 @@ export function ChatRoom({
               type="button"
               disabled={ringingCooldown || !connected}
               onClick={handleRingPartner}
-              aria-label={`Ring ${partner.name}'s phone`}
-              title={`Ring ${partner.name}`}
+              aria-label={otherMembers.length > 1 ? 'Ring room members' : `Ring ${partner.name}'s phone`}
+              title={otherMembers.length > 1 ? 'Ring room' : `Ring ${partner.name}`}
               className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
             >
               <PhoneRingIcon />
@@ -1304,18 +1379,22 @@ export function ChatRoom({
                   !msg.clientId.startsWith('sys-ring-dec-');
                 const isRingAck = msg.clientId.startsWith('sys-ring-ack-');
                 const isRingDeclined = msg.clientId.startsWith('sys-ring-dec-');
+                const senderLabel =
+                  memberNameById.get(msg.memberId) ||
+                  partner?.name ||
+                  'Partner';
                 const ringText = isRingMsg
                   ? msg.memberId === me.id
-                    ? `You rang ${partner?.name || 'partner'}`
-                    : `${partner?.name || msg.body.split(' rang ')[0] || 'Partner'} rang you`
+                    ? `You rang ${otherMembers.length > 1 ? 'the room' : partner?.name || 'partner'}`
+                    : `${msg.body.split(' rang ')[0] || senderLabel} rang you`
                   : isRingAck
                     ? msg.memberId === me.id
                       ? `You answered: I'm here`
-                      : `${partner?.name || msg.body.replace(/ is here$/, '') || 'Partner'} is here`
+                      : `${msg.body.replace(/ is here$/, '') || senderLabel} is here`
                     : isRingDeclined
                       ? msg.memberId === me.id
                         ? 'You declined the ring'
-                        : `${partner?.name || msg.body.replace(/ declined the ring$/, '') || 'Partner'} declined the ring`
+                        : `${msg.body.replace(/ declined the ring$/, '') || senderLabel} declined the ring`
                       : msg.body;
 
                 return (
@@ -1362,6 +1441,17 @@ export function ChatRoom({
                     myId={me.id}
                     myName={me.name}
                     partnerName={partner?.name || 'Partner'}
+                    senderName={memberNameById.get(msg.memberId) || partner?.name || 'Member'}
+                    showSenderName={!isOwn && members.length > 2}
+                    replyAuthorName={
+                      msg.replyPreview
+                        ? msg.replyPreview.memberId === me.id
+                          ? me.name
+                          : memberNameById.get(msg.replyPreview.memberId) ||
+                            partner?.name ||
+                            'Partner'
+                        : undefined
+                    }
                     groupedWithPrev={groupedWithPrev}
                     groupedWithNext={groupedWithNext}
                     highlighted={highlightedId === msg.id}
@@ -1442,7 +1532,11 @@ export function ChatRoom({
               <div className="text-xs font-semibold text-accent">
                 {editTarget
                   ? 'Editing message'
-                  : `Replying to ${replyTarget!.memberId === me.id ? me.name : partner?.name || 'Partner'}`}
+                  : `Replying to ${
+                      replyTarget!.memberId === me.id
+                        ? me.name
+                        : memberNameById.get(replyTarget!.memberId) || partner?.name || 'Partner'
+                    }`}
               </div>
               <div className="text-xs text-stone-600 dark:text-stone-400 truncate">
                 {editTarget
@@ -1630,6 +1724,10 @@ export function ChatRoom({
           slug={slug}
           roomName={initialInfo.room.name}
           memberName={me.name}
+          isCreator={isCreator}
+          members={members}
+          maxMembers={roomMaxMembers}
+          allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
           onClose={() => {
             setSettingsOpen(false);
@@ -1643,6 +1741,10 @@ export function ChatRoom({
           onPushSubscribed={() => {
             setShowNotifPrompt(false);
             setHighlightPushOnOpen(false);
+          }}
+          onRoomSettingsUpdated={(upd) => {
+            setRoomMaxMembers(upd.maxMembers);
+            setRoomAllowExtra(upd.allowExtraMembers);
           }}
         />
       )}

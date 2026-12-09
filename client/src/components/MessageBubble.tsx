@@ -12,6 +12,9 @@ interface MessageBubbleProps {
   myId: number;
   partnerName: string;
   myName: string;
+  senderName?: string;
+  showSenderName?: boolean;
+  replyAuthorName?: string;
   groupedWithPrev: boolean;
   groupedWithNext: boolean;
   highlighted?: boolean;
@@ -32,6 +35,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   myId,
   partnerName,
   myName,
+  senderName,
+  showSenderName = false,
+  replyAuthorName,
   groupedWithPrev,
   groupedWithNext,
   highlighted = false,
@@ -177,7 +183,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   };
 
   const replyAuthor =
-    message.replyPreview?.memberId === myId ? myName : partnerName;
+    replyAuthorName ?? (message.replyPreview?.memberId === myId ? myName : partnerName);
 
   return (
     <div
@@ -215,6 +221,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         {/* Bubble or large emoji */}
         {emojiOnly ? (
           <div className="px-1 py-0.5">
+            {showSenderName && !isOwn && senderName && !groupedWithPrev && (
+              <div className="text-[11px] font-semibold text-accent mb-0.5">{senderName}</div>
+            )}
             <div className="text-4xl leading-snug select-text">{message.body}</div>
             <div
               className={`flex items-center gap-1 mt-0.5 text-[11px] text-stone-500 dark:text-stone-400 ${
@@ -235,6 +244,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   }`
             }`}
           >
+            {showSenderName && !isOwn && senderName && !groupedWithPrev && (
+              <div className="text-[11px] font-semibold text-accent mb-0.5">{senderName}</div>
+            )}
             {message.replyPreview && !message.deletedAt && (
               <button
                 type="button"

@@ -51,6 +51,11 @@ export interface SocketManager {
   io: SocketIOServer;
   emitRoomDeleted: (slug: string) => void;
   emitPartnerJoined: (slug: string, partner: { id: number; name: string }, systemMessageId?: number) => Promise<void>;
+  emitRoomUpdated: (
+    slug: string,
+    update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
+    systemMessageId?: number
+  ) => Promise<void>;
   hasFocusedSocket: (roomId: number, memberId: number) => boolean;
 }
 
@@ -146,12 +151,12 @@ export function setupSocketServer(
     return Boolean(sockets && sockets.size > 0);
   }
 
-  async function getPartnerId(roomId: number, myId: number): Promise<number | null> {
+  async function getOtherMemberIds(roomId: number, myId: number): Promise<number[]> {
     const [rows] = await pool.query<RowDataPacket[]>(
-      'SELECT id FROM members WHERE room_id = ? AND id <> ? LIMIT 1',
+      'SELECT id FROM members WHERE room_id = ? AND id <> ? ORDER BY id ASC',
       [roomId, myId]
     );
-    return rows.length > 0 ? Number(rows[0].id) : null;
+    return rows.map((r) => Number(r.id));
   }
 
   io.use(async (socket, next) => {
@@ -237,6 +242,13 @@ export function setupSocketServer(
           lastSeenAt: new Date().toISOString(),
         });
 
+        const members = memberRows.map((m) => ({
+          id: Number(m.id),
+          name: String(m.name),
+          joinedAt: m.joined_at ? new Date(m.joined_at).toISOString() : undefined,
+          lastSeenAt: m.last_seen_at ? new Date(m.last_seen_at).toISOString() : null,
+        }));
+
         ack?.({
           ok: true,
           onlineMemberIds: getOnlineMemberIds(auth.roomId),
@@ -250,6 +262,7 @@ export function setupSocketServer(
                   : null,
               }
             : null,
+          members,
         });
       } catch (err) {
         console.error('[socket] join_room error:', err);
@@ -276,14 +289,17 @@ export function setupSocketServer(
         });
 
         if (created) {
-          const partnerId = await getPartnerId(auth.roomId, auth.memberId);
-          if (partnerId !== null && isMemberOnline(auth.roomId, partnerId)) {
+          const otherIds = await getOtherMemberIds(auth.roomId, auth.memberId);
+          const onlineOtherIds = otherIds.filter((rid) => isMemberOnline(auth.roomId, rid));
+
+          if (onlineOtherIds.length > 0) {
             const now = new Date();
+            const receiptValues = onlineOtherIds.map((rid) => [message.id, rid, now]);
             await pool.query(
               `INSERT INTO receipts (message_id, member_id, delivered_at)
-               VALUES (?, ?, ?)
+               VALUES ?
                ON DUPLICATE KEY UPDATE delivered_at = COALESCE(delivered_at, VALUES(delivered_at))`,
-              [message.id, partnerId, now]
+              [receiptValues]
             );
             message.receipt = {
               deliveredAt: now.toISOString(),
@@ -293,18 +309,22 @@ export function setupSocketServer(
 
           io.to(roomChannel).emit('message:new', { message });
 
-          if (partnerId !== null && !hasFocusedSocket(auth.roomId, partnerId) && onPushTrigger) {
-            onPushTrigger({
-              roomId: auth.roomId,
-              roomSlug: auth.roomSlug,
-              roomName: auth.roomName,
-              messageId: message.id,
-              senderId: auth.memberId,
-              senderName: auth.memberName,
-              recipientId: partnerId,
-              body,
-              type,
-            }).catch((err) => console.error('[push] trigger error:', err));
+          if (onPushTrigger) {
+            for (const rid of otherIds) {
+              if (!hasFocusedSocket(auth.roomId, rid)) {
+                onPushTrigger({
+                  roomId: auth.roomId,
+                  roomSlug: auth.roomSlug,
+                  roomName: auth.roomName,
+                  messageId: message.id,
+                  senderId: auth.memberId,
+                  senderName: auth.memberName,
+                  recipientId: rid,
+                  body,
+                  type,
+                }).catch((err) => console.error('[push] trigger error:', err));
+              }
+            }
           }
         }
 
@@ -530,27 +550,28 @@ export function setupSocketServer(
         lastRingAt.set(key, now);
 
         const [partnerRows] = await pool.query<RowDataPacket[]>(
-          'SELECT id, name FROM members WHERE room_id = ? AND id <> ? LIMIT 1',
+          'SELECT id, name FROM members WHERE room_id = ? AND id <> ? ORDER BY id ASC',
           [auth.roomId, auth.memberId]
         );
         if (partnerRows.length === 0) {
           ack?.({ ok: false, error: 'Partner has not joined yet' });
           return;
         }
-        const partnerId = Number(partnerRows[0].id);
-        const partnerName = String(partnerRows[0].name);
+        const partnerIds = partnerRows.map((r) => Number(r.id));
+        const ringTargetLabel =
+          partnerRows.length === 1 ? String(partnerRows[0].name) : 'the room';
 
         const { message } = await createOrGetMessage({
           roomId: auth.roomId,
           memberId: auth.memberId,
           clientId: `sys-ring-${auth.memberId}-${now}`,
-          body: `${auth.memberName} rang ${partnerName}`,
+          body: `${auth.memberName} rang ${ringTargetLabel}`,
           type: 'system',
         });
 
         io.to(roomChannel).emit('message:new', { message });
 
-        const online = isMemberOnline(auth.roomId, partnerId);
+        const online = partnerIds.some((pid) => isMemberOnline(auth.roomId, pid));
         if (online) {
           socket.to(roomChannel).emit('ring:incoming', {
             fromMemberId: auth.memberId,
@@ -560,14 +581,18 @@ export function setupSocketServer(
         }
 
         let pushed = 0;
-        if (!hasFocusedSocket(auth.roomId, partnerId) && onRingTrigger) {
-          const pushRes = await onRingTrigger({
-            roomSlug: auth.roomSlug,
-            roomName: auth.roomName,
-            senderName: auth.memberName,
-            recipientId: partnerId,
-          }).catch(() => ({ sent: 0, failed: 0 }));
-          pushed = pushRes.sent;
+        if (onRingTrigger) {
+          for (const pid of partnerIds) {
+            if (!hasFocusedSocket(auth.roomId, pid)) {
+              const pushRes = await onRingTrigger({
+                roomSlug: auth.roomSlug,
+                roomName: auth.roomName,
+                senderName: auth.memberName,
+                recipientId: pid,
+              }).catch(() => ({ sent: 0, failed: 0 }));
+              pushed += pushRes.sent;
+            }
+          }
         }
 
         ack?.({ ok: true, online, pushed, message });
@@ -656,14 +681,48 @@ export function setupSocketServer(
       systemMessageId?: number
     ) => {
       const channel = `room:${slug}`;
-      io.to(channel).emit('partner:joined', { partner });
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT r.id AS room_id, r.max_members,
+                (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
+         FROM rooms r WHERE r.slug = ? LIMIT 1`,
+        [slug]
+      );
+      const memberCount = rows.length > 0 ? Number(rows[0].memberCount) : undefined;
+      const maxMembers = rows.length > 0 ? Number(rows[0].max_members || 2) : undefined;
+      const allowExtraMembers =
+        memberCount !== undefined && maxMembers !== undefined
+          ? maxMembers > Math.max(2, memberCount)
+          : undefined;
+
+      io.to(channel).emit('partner:joined', {
+        partner,
+        memberCount,
+        maxMembers,
+        allowExtraMembers,
+      });
+
+      if (systemMessageId && rows.length > 0) {
+        const msg = await getMessageById(systemMessageId, Number(rows[0].room_id), partner.id);
+        if (msg) {
+          io.to(channel).emit('message:new', { message: msg });
+        }
+      }
+    },
+    emitRoomUpdated: async (
+      slug: string,
+      update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
+      systemMessageId?: number
+    ) => {
+      const channel = `room:${slug}`;
+      io.to(channel).emit('room:updated', update);
       if (systemMessageId) {
         const [rows] = await pool.query<RowDataPacket[]>(
-          'SELECT id AS room_id FROM rooms WHERE slug = ? LIMIT 1',
+          'SELECT id AS room_id, creator_member_id FROM rooms WHERE slug = ? LIMIT 1',
           [slug]
         );
         if (rows.length > 0) {
-          const msg = await getMessageById(systemMessageId, Number(rows[0].room_id), partner.id);
+          const viewerId = Number(rows[0].creator_member_id || 0);
+          const msg = await getMessageById(systemMessageId, Number(rows[0].room_id), viewerId);
           if (msg) {
             io.to(channel).emit('message:new', { message: msg });
           }

@@ -23,10 +23,18 @@ import {
 } from '../middleware/auth.js';
 import { createRoomLimiter, joinRoomLimiter } from '../middleware/rateLimit.js';
 
+export const DEFAULT_MAX_MEMBERS = 2;
+export const EXTRA_MAX_MEMBERS = 20;
+
 const createRoomSchema = z.object({
   roomName: z.string().trim().min(1, 'Room name is required').max(80),
   memberName: z.string().trim().min(1, 'Your name is required').max(40),
   password: z.string().min(4, 'Password must be at least 4 characters').max(128),
+  allowExtraMembers: z.boolean().optional().default(false),
+});
+
+const roomSettingsSchema = z.object({
+  allowExtraMembers: z.boolean(),
 });
 
 const joinRoomSchema = z.object({
@@ -41,6 +49,11 @@ export interface RoomsRouterHooks {
   onPartnerJoined?: (
     slug: string,
     partner: { id: number; name: string },
+    systemMessageId?: number
+  ) => void | Promise<void>;
+  onRoomUpdated?: (
+    slug: string,
+    update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
     systemMessageId?: number
   ) => void | Promise<void>;
 }
@@ -74,6 +87,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         memberName: string;
         partnerName: string | null;
         memberCount: number;
+        maxMembers: number;
+        allowExtraMembers: boolean;
         lastActivityAt: string;
       }> = [];
 
@@ -83,11 +98,23 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         if (seenRoomIds.has(verified.roomId)) continue;
         seenRoomIds.add(verified.roomId);
 
+        const [roomMetaRows] = await pool.query<RowDataPacket[]>(
+          'SELECT max_members FROM rooms WHERE id = ? LIMIT 1',
+          [verified.roomId]
+        );
+        const maxMembers = Number(roomMetaRows[0]?.max_members || DEFAULT_MAX_MEMBERS);
+
         const [memberRows] = await pool.query<RowDataPacket[]>(
           'SELECT id, name FROM members WHERE room_id = ? ORDER BY id ASC',
           [verified.roomId]
         );
-        const partner = memberRows.find((m) => Number(m.id) !== verified.memberId) || null;
+        const others = memberRows.filter((m) => Number(m.id) !== verified.memberId);
+        const partnerName =
+          others.length === 0
+            ? null
+            : others.length === 1
+              ? String(others[0].name)
+              : others.map((m) => String(m.name)).join(', ');
 
         const [lastRows] = await pool.query<RowDataPacket[]>(
           `SELECT COALESCE(MAX(m.created_at), r.created_at) AS lastAt
@@ -108,8 +135,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           name: verified.roomName,
           memberId: verified.memberId,
           memberName: verified.memberName,
-          partnerName: partner ? String(partner.name) : null,
+          partnerName,
           memberCount: memberRows.length,
+          maxMembers,
+          allowExtraMembers: maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberRows.length),
           lastActivityAt: lastAt,
         });
       }
@@ -129,7 +158,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       return;
     }
 
-    const { roomName, memberName, password } = parsed.data;
+    const { roomName, memberName, password, allowExtraMembers } = parsed.data;
+    const maxMembers = allowExtraMembers ? EXTRA_MAX_MEMBERS : DEFAULT_MAX_MEMBERS;
     const slug = nanoid(12);
     const passwordHash = await argon2.hash(password, {
       type: argon2.argon2id,
@@ -143,8 +173,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     const { roomId, memberId } = await withTransaction(async (conn) => {
       const [roomRes] = await conn.query<ResultSetHeader>(
-        'INSERT INTO rooms (slug, name, password_hash) VALUES (?, ?, ?)',
-        [slug, roomName, passwordHash]
+        'INSERT INTO rooms (slug, name, password_hash, max_members) VALUES (?, ?, ?, ?)',
+        [slug, roomName, passwordHash, maxMembers]
       );
       const createdRoomId = roomRes.insertId;
 
@@ -153,6 +183,11 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         [createdRoomId, memberName, deviceTokenHash]
       );
       const createdMemberId = memberRes.insertId;
+
+      await conn.query('UPDATE rooms SET creator_member_id = ? WHERE id = ?', [
+        createdMemberId,
+        createdRoomId,
+      ]);
 
       const sysBody = encryptMessageBody(`${memberName} created "${roomName}"`);
       await conn.query(
@@ -184,7 +219,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         slug,
         name: roomName,
         memberCount: 1,
+        maxMembers,
+        allowExtraMembers,
         isFull: false,
+        isCreator: true,
       },
       member: {
         id: memberId,
@@ -203,7 +241,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const slug = slugCheck.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      `SELECT r.id, r.slug, r.name, r.created_at,
+      `SELECT r.id, r.slug, r.name, r.max_members, r.creator_member_id, r.created_at,
               (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
        FROM rooms r
        WHERE r.slug = ?
@@ -218,6 +256,9 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     const roomRow = roomRows[0];
     const memberCount = Number(roomRow.memberCount);
+    const maxMembers = Number(roomRow.max_members || DEFAULT_MAX_MEMBERS);
+    const allowExtraMembers = maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount);
+    const isFull = memberCount >= maxMembers;
     const token = extractTokenFromCookies(req.cookies, slug);
     const verified = await resolveVerifiedMember(token, slug);
 
@@ -227,7 +268,9 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           slug: String(roomRow.slug),
           name: String(roomRow.name),
           memberCount,
-          isFull: memberCount >= 2,
+          maxMembers,
+          allowExtraMembers,
+          isFull,
         },
         isMember: false,
       });
@@ -239,8 +282,22 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       [verified.roomId]
     );
 
+    const creatorMemberId =
+      roomRow.creator_member_id !== null && roomRow.creator_member_id !== undefined
+        ? Number(roomRow.creator_member_id)
+        : memberRows[0]
+          ? Number(memberRows[0].id)
+          : null;
+    const isCreator = creatorMemberId !== null && creatorMemberId === verified.memberId;
+
     const me = memberRows.find((m) => Number(m.id) === verified.memberId);
     const partner = memberRows.find((m) => Number(m.id) !== verified.memberId) || null;
+    const members = memberRows.map((m) => ({
+      id: Number(m.id),
+      name: String(m.name),
+      joinedAt: m.joined_at,
+      lastSeenAt: m.last_seen_at,
+    }));
 
     res.json({
       room: {
@@ -248,7 +305,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         slug: String(roomRow.slug),
         name: String(roomRow.name),
         memberCount,
-        isFull: memberCount >= 2,
+        maxMembers,
+        allowExtraMembers,
+        isFull,
+        isCreator,
         createdAt: roomRow.created_at,
       },
       isMember: true,
@@ -263,6 +323,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
             lastSeenAt: partner.last_seen_at,
           }
         : null,
+      members,
     });
   }));
 
@@ -323,7 +384,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     try {
       const result = await withTransaction(async (conn) => {
         const [lockedRooms] = await conn.query<RowDataPacket[]>(
-          'SELECT id, slug, name FROM rooms WHERE id = ? FOR UPDATE',
+          'SELECT id, slug, name, max_members FROM rooms WHERE id = ? FOR UPDATE',
           [room.id]
         );
         if (lockedRooms.length === 0) {
@@ -331,13 +392,15 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           throw err;
         }
 
+        const maxMembers = Number(lockedRooms[0].max_members || DEFAULT_MAX_MEMBERS);
         const [countRows] = await conn.query<RowDataPacket[]>(
           'SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?',
           [room.id]
         );
         const count = Number(countRows[0].cnt);
-        if (count >= 2) {
-          const err = new Error('ROOM_FULL');
+        if (count >= maxMembers) {
+          const err = new Error('ROOM_FULL') as Error & { maxMembers?: number };
+          err.maxMembers = maxMembers;
           throw err;
         }
 
@@ -367,6 +430,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           roomName: String(room.name),
           memberId,
           memberCount: count + 1,
+          maxMembers,
           systemMessageId: sysRes.insertId,
         };
       });
@@ -392,7 +456,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           slug: result.roomSlug,
           name: result.roomName,
           memberCount: result.memberCount,
-          isFull: result.memberCount >= 2,
+          maxMembers: result.maxMembers,
+          allowExtraMembers:
+            result.maxMembers > Math.max(DEFAULT_MAX_MEMBERS, result.memberCount),
+          isFull: result.memberCount >= result.maxMembers,
         },
         member: {
           id: result.memberId,
@@ -401,8 +468,12 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       });
     } catch (err) {
       if (err instanceof Error && err.message === 'ROOM_FULL') {
+        const cap = (err as Error & { maxMembers?: number }).maxMembers ?? DEFAULT_MAX_MEMBERS;
         res.status(403).json({
-          error: 'This room is full. Only 2 people can join a Duo room.',
+          error:
+            cap <= 2
+              ? 'This room is full. Only 2 people can join a Duo room.'
+              : `This room is full (${cap} members max).`,
         });
         return;
       }
@@ -442,6 +513,118 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       }
 
       res.json({ ok: true });
+    })
+  );
+
+  router.patch(
+    '/:slug/settings',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const parsed = roomSettingsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings payload' });
+        return;
+      }
+
+      const { allowExtraMembers } = parsed.data;
+
+      try {
+        const updated = await withTransaction(async (conn) => {
+          const [roomRows] = await conn.query<RowDataPacket[]>(
+            'SELECT id, slug, name, max_members, creator_member_id FROM rooms WHERE id = ? FOR UPDATE',
+            [auth.roomId]
+          );
+          if (roomRows.length === 0) {
+            throw new Error('ROOM_NOT_FOUND');
+          }
+          const roomRow = roomRows[0];
+
+          let creatorId =
+            roomRow.creator_member_id !== null && roomRow.creator_member_id !== undefined
+              ? Number(roomRow.creator_member_id)
+              : null;
+          if (creatorId === null) {
+            const [firstRows] = await conn.query<RowDataPacket[]>(
+              'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC LIMIT 1',
+              [auth.roomId]
+            );
+            creatorId = firstRows[0] ? Number(firstRows[0].id) : null;
+          }
+
+          if (creatorId !== auth.memberId) {
+            throw new Error('NOT_CREATOR');
+          }
+
+          const [countRows] = await conn.query<RowDataPacket[]>(
+            'SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?',
+            [auth.roomId]
+          );
+          const memberCount = Number(countRows[0].cnt);
+          const newMaxMembers = allowExtraMembers
+            ? EXTRA_MAX_MEMBERS
+            : Math.max(DEFAULT_MAX_MEMBERS, memberCount);
+
+          await conn.query('UPDATE rooms SET max_members = ? WHERE id = ?', [
+            newMaxMembers,
+            auth.roomId,
+          ]);
+
+          const sysText = allowExtraMembers
+            ? `${auth.memberName} opened the room for extra members`
+            : `${auth.memberName} closed the room to new members`;
+          const sysBody = encryptMessageBody(sysText);
+          const [sysRes] = await conn.query<ResultSetHeader>(
+            `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+             VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+            [
+              auth.roomId,
+              auth.memberId,
+              `sys-cap-${nanoid(10)}`,
+              sysBody.bodyEnc,
+              sysBody.iv,
+              sysBody.tag,
+            ]
+          );
+
+          return {
+            maxMembers: newMaxMembers,
+            memberCount,
+            allowExtraMembers: newMaxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount),
+            systemMessageId: sysRes.insertId,
+          };
+        });
+
+        if (hooks.onRoomUpdated) {
+          await hooks.onRoomUpdated(
+            auth.roomSlug,
+            {
+              maxMembers: updated.maxMembers,
+              allowExtraMembers: updated.allowExtraMembers,
+              memberCount: updated.memberCount,
+            },
+            updated.systemMessageId
+          );
+        }
+
+        res.json({
+          ok: true,
+          maxMembers: updated.maxMembers,
+          allowExtraMembers: updated.allowExtraMembers,
+          memberCount: updated.memberCount,
+          isFull: updated.memberCount >= updated.maxMembers,
+        });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'NOT_CREATOR') {
+          res.status(403).json({ error: 'Only the room creator can change who can join' });
+          return;
+        }
+        if (err instanceof Error && err.message === 'ROOM_NOT_FOUND') {
+          res.status(404).json({ error: 'Room not found' });
+          return;
+        }
+        throw err;
+      }
     })
   );
 
