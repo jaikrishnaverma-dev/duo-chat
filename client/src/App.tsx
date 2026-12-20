@@ -10,6 +10,7 @@ import {
   savePendingShare,
 } from './lib/shareTarget';
 import { ChatRoom } from './components/ChatRoom';
+import { EcoAppsSwitcher } from './components/EcoAppsSwitcher';
 import {
   CloseIcon,
   HeartOutlineIcon,
@@ -305,14 +306,17 @@ function CreateRoomScreen({
           </span>
           <span className="text-lg font-semibold tracking-tight">Duo</span>
         </div>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-        >
-          {dark ? <SunIcon /> : <MoonIcon />}
-        </button>
+        <div className="flex items-center gap-1">
+          <EcoAppsSwitcher currentAppKey="duo" />
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+          >
+            {dark ? <SunIcon /> : <MoonIcon />}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center gap-4">
@@ -830,14 +834,17 @@ function RoomGate({
         >
           Duo
         </button>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-        >
-          {dark ? <SunIcon /> : <MoonIcon />}
-        </button>
+        <div className="flex items-center gap-1">
+          <EcoAppsSwitcher currentAppKey="duo" />
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            {dark ? <SunIcon /> : <MoonIcon />}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center">

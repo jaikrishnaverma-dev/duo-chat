@@ -12,6 +12,15 @@ export interface AuthMeResponse {
   providerUrl?: string;
 }
 
+export interface EcoLauncherApp {
+  app_key: string;
+  display_name: string;
+  description: string;
+  logo_url: string | null;
+  app_url: string;
+  icon_key: string;
+}
+
 export interface MyRoomSummary {
   id: number;
   slug: string;
@@ -107,6 +116,8 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getAuthMe: () => apiFetch<AuthMeResponse>('/api/auth/me'),
+
+  getEcoApps: () => apiFetch<{ success: boolean; apps: EcoLauncherApp[] }>('/api/auth/eco/apps'),
 
   logoutAuth: () =>
     apiFetch<{ ok: boolean }>('/api/auth/logout', {

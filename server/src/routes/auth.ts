@@ -11,6 +11,45 @@ import {
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const ECO_TX_COOKIE = 'duo_eco_tx';
+const ECO_APPS_CACHE_MS = 5 * 60 * 1000;
+
+export interface EcoLauncherApp {
+  app_key: string;
+  display_name: string;
+  description: string;
+  logo_url: string | null;
+  app_url: string;
+  icon_key: string;
+}
+
+const DEFAULT_LAUNCHER_APPS: EcoLauncherApp[] = [
+  {
+    app_key: 'spent',
+    display_name: 'Spent App',
+    description: 'Expenses, wallets & bill splitting',
+    logo_url: 'https://apptiva.in/transparent_logo.png',
+    app_url: 'https://apptiva.in',
+    icon_key: 'wallet',
+  },
+  {
+    app_key: 'duo',
+    display_name: 'Duo',
+    description: 'Private two-person chat app',
+    logo_url: null,
+    app_url: 'https://duo.apptiva.in',
+    icon_key: 'chat',
+  },
+  {
+    app_key: 'mcp-hub',
+    display_name: 'MCP Hub',
+    description: 'Daily brief, tasks & AI MCP tools',
+    logo_url: null,
+    app_url: 'https://mcphub.apptiva.in/brief',
+    icon_key: 'hub',
+  },
+];
+
+let cachedEcoApps: { at: number; apps: EcoLauncherApp[] } | null = null;
 
 interface EcoTxPayload {
   type: 'eco_tx';
@@ -78,11 +117,36 @@ export function createAuthRouter(): Router {
     });
   });
 
+  // Same-origin proxy for the Spent App launcher registry (zero CORS issues)
+  router.get('/eco/apps', async (_req: Request, res: Response) => {
+    if (cachedEcoApps && Date.now() - cachedEcoApps.at < ECO_APPS_CACHE_MS) {
+      res.json({ success: true, apps: cachedEcoApps.apps });
+      return;
+    }
+
+    try {
+      const appsUrl = `${config.SPENT_API_URL.replace(/\/$/, '')}/eco/apps.php`;
+      const upstream = await fetch(appsUrl, { signal: AbortSignal.timeout(4000) });
+      const data = (await upstream.json()) as { success?: boolean; apps?: EcoLauncherApp[] };
+      if (data?.success && Array.isArray(data.apps) && data.apps.length > 0) {
+        cachedEcoApps = { at: Date.now(), apps: data.apps };
+        res.json({ success: true, apps: data.apps });
+        return;
+      }
+    } catch {
+      // Fallback gracefully when upstream is unreachable
+    }
+
+    res.json({ success: true, apps: cachedEcoApps?.apps || DEFAULT_LAUNCHER_APPS });
+  });
+
   router.get('/eco/start', (req: Request, res: Response) => {
     const state = crypto.randomBytes(24).toString('hex');
     const { verifier, challenge } = createPkcePair();
     const returnTo = sanitizeReturnTo(req.query.returnTo);
     const mode = req.query.mode === 'signup' ? 'signup' : '';
+    const prompt =
+      req.query.prompt === 'none' || req.query.prompt === 'login' ? req.query.prompt : '';
 
     const txToken = signEcoTx({
       type: 'eco_tx',
@@ -107,6 +171,9 @@ export function createAuthRouter(): Router {
     loginUrl.searchParams.set('code_challenge_method', 'S256');
     if (mode) {
       loginUrl.searchParams.set('mode', mode);
+    }
+    if (prompt) {
+      loginUrl.searchParams.set('prompt', prompt);
     }
 
     res.redirect(loginUrl.toString());
