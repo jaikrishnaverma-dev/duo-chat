@@ -109,9 +109,26 @@ export async function showLocalNotification(params: {
   }
 }
 
+export function sendUnfocusBeacon(roomSlug: string): void {
+  if (typeof window === 'undefined') return;
+  const payload = JSON.stringify({ roomSlug });
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    const blob = new Blob([payload], { type: 'application/json' });
+    if (navigator.sendBeacon('/api/push/unfocus', blob)) {
+      return;
+    }
+  }
+  fetch('/api/push/unfocus', {
+    method: 'POST',
+    credentials: 'include',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: payload,
+  }).catch(() => undefined);
+}
+
 export async function unsubscribeFromPush(roomSlug: string): Promise<void> {
   const sub = await getCurrentPushSubscription();
   if (!sub) return;
   await api.unsubscribePush(roomSlug, sub.endpoint).catch(() => undefined);
-  await sub.unsubscribe().catch(() => undefined);
 }

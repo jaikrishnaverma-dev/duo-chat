@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, MyRoomSummary, RoomInfoResponse } from './lib/api';
 import { formatLastSeen } from './lib/format';
+import { isPushSupported, syncPushIfGranted } from './lib/push';
 import {
   PendingSharePayload,
   clearPendingShare,
@@ -53,6 +54,7 @@ export function App() {
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
   const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
   const [pendingShare, setPendingShare] = useState<PendingSharePayload | null>(null);
+  const syncedPushSlugsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let active = true;
@@ -102,6 +104,19 @@ export function App() {
   useEffect(() => {
     refreshMyRooms();
   }, [refreshMyRooms, slug]);
+
+  // Keep push subscription active across every room this device belongs to
+  useEffect(() => {
+    if (!isPushSupported() || Notification.permission !== 'granted' || myRooms.length === 0) return;
+    const hidePreview = localStorage.getItem('duo_hide_push_preview') === '1';
+    for (const r of myRooms) {
+      if (syncedPushSlugsRef.current.has(r.slug)) continue;
+      syncedPushSlugsRef.current.add(r.slug);
+      syncPushIfGranted(r.slug, hidePreview).catch(() => {
+        syncedPushSlugsRef.current.delete(r.slug);
+      });
+    }
+  }, [myRooms]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);

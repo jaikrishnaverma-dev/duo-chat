@@ -28,7 +28,15 @@ const unsubscribeSchema = z.object({
   endpoint: z.string().url().max(512),
 });
 
-export function createPushRouter(): Router {
+export interface PushRouterHooks {
+  onMemberUnfocused?: (roomId: number, memberId: number) => void;
+}
+
+const unfocusSchema = z.object({
+  roomSlug: z.string().optional(),
+});
+
+export function createPushRouter(hooks: PushRouterHooks = {}): Router {
   const router = Router();
 
   router.get('/vapid-public-key', (_req, res) => {
@@ -54,7 +62,6 @@ export function createPushRouter(): Router {
         `INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth, hide_preview)
          VALUES (?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
-           member_id = VALUES(member_id),
            p256dh = VALUES(p256dh),
            auth = VALUES(auth),
            hide_preview = VALUES(hide_preview)`,
@@ -131,6 +138,24 @@ export function createPushRouter(): Router {
         return;
       }
       res.json({ ok: true, sent: result.sent });
+    })
+  );
+
+  router.post(
+    '/unfocus',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = unfocusSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid unfocus payload' });
+        return;
+      }
+      const auth = req.auth!;
+      hooks.onMemberUnfocused?.(auth.roomId, auth.memberId);
+      await pool
+        .query('UPDATE members SET last_seen_at = NOW(3) WHERE id = ?', [auth.memberId])
+        .catch(() => undefined);
+      res.json({ ok: true });
     })
   );
 

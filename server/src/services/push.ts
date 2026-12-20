@@ -105,15 +105,25 @@ export async function sendPushToMember(params: {
   const previewText = summarizePushBody(params.body, params.type);
   const tag = params.messageId ? `duo-msg-${params.messageId}` : `duo-${params.roomSlug}`;
 
-  await dispatchToSubscriptions(subs, (hidePreview) =>
-    JSON.stringify({
-      title: hidePreview ? params.roomName : params.senderName,
-      body: hidePreview ? 'New message 💌' : previewText,
-      url: `/r/${params.roomSlug}`,
-      tag,
-      vibrate: [120, 60, 120],
-    })
+  const result = await dispatchToSubscriptions(
+    subs,
+    (hidePreview) =>
+      JSON.stringify({
+        title: hidePreview ? params.roomName : params.senderName,
+        body: hidePreview ? 'New message 💌' : previewText,
+        url: `/r/${params.roomSlug}`,
+        tag,
+        renotify: true,
+        vibrate: [120, 60, 120],
+      }),
+    { ttl: 86400, urgency: 'high' }
   );
+
+  if (result.sent > 0 || result.failed > 0) {
+    console.log(
+      `[push] msg room=${params.roomSlug} recipient=${params.recipientId} sent=${result.sent} failed=${result.failed}`
+    );
+  }
 }
 
 export async function sendTestPushToMember(params: {

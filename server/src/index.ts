@@ -18,6 +18,10 @@ async function main(): Promise<void> {
       onRoomUpdated: (slug, update, systemMessageId) =>
         socketManager?.emitRoomUpdated(slug, update, systemMessageId),
     },
+    pushHooks: {
+      onMemberUnfocused: (roomId, memberId) =>
+        socketManager?.markMemberUnfocused(roomId, memberId),
+    },
   });
 
   const server = http.createServer(app);

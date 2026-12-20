@@ -20,6 +20,7 @@ export async function runMigrations(): Promise<void> {
   });
 
   try {
+    await conn.query("SELECT GET_LOCK('duo_migrations', 30)");
     await conn.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         id INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -56,6 +57,7 @@ export async function runMigrations(): Promise<void> {
       }
     }
   } finally {
+    await conn.query("SELECT RELEASE_LOCK('duo_migrations')").catch(() => undefined);
     await conn.end();
   }
 }

@@ -56,6 +56,7 @@ export interface SocketManager {
     update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
     systemMessageId?: number
   ) => Promise<void>;
+  markMemberUnfocused: (roomId: number, memberId: number) => void;
   hasFocusedSocket: (roomId: number, memberId: number) => boolean;
 }
 
@@ -92,6 +93,8 @@ export function setupSocketServer(
       origin: allowedOrigins,
       credentials: true,
     },
+    pingInterval: 10_000,
+    pingTimeout: 8_000,
   });
 
   // Track roomId -> memberId -> Set<socketId>
@@ -727,6 +730,13 @@ export function setupSocketServer(
             io.to(channel).emit('message:new', { message: msg });
           }
         }
+      }
+    },
+    markMemberUnfocused: (roomId: number, memberId: number) => {
+      const sockets = activeMembers.get(roomId)?.get(memberId);
+      if (!sockets) return;
+      for (const sid of sockets) {
+        socketFocus.set(sid, false);
       }
     },
     hasFocusedSocket,

@@ -17,7 +17,13 @@ import {
 } from '../lib/offlineQueue';
 import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
 import { isAppLockEnabled } from '../lib/biometric';
-import { isPushSupported, showLocalNotification, subscribeToPush, syncPushIfGranted } from '../lib/push';
+import {
+  isPushSupported,
+  sendUnfocusBeacon,
+  showLocalNotification,
+  subscribeToPush,
+  syncPushIfGranted,
+} from '../lib/push';
 import { PendingSharePayload, formatSharedText } from '../lib/shareTarget';
 import { soundEngine } from '../lib/sound';
 import { InstallPrompt } from './InstallPrompt';
@@ -412,7 +418,7 @@ export function ChatRoom({
     };
 
     const joinAndSync = () => {
-      const focused = document.visibilityState === 'visible' && document.hasFocus();
+      const focused = !lockedRef.current && document.visibilityState === 'visible' && document.hasFocus();
       socket.emit('join_room', { focused }, (ack?: {
         ok: boolean;
         onlineMemberIds?: number[];
@@ -643,7 +649,25 @@ export function ChatRoom({
       window.setTimeout(() => setRingFeedback(null), 5000);
     });
 
+    const onPageExit = () => {
+      const sock = socketRef.current;
+      if (sock?.connected) {
+        sock.emit('presence', { focused: false });
+      }
+      sendUnfocusBeacon(slug);
+    };
+    const onHiddenBeacon = () => {
+      if (document.visibilityState === 'hidden') {
+        sendUnfocusBeacon(slug);
+      }
+    };
+    window.addEventListener('pagehide', onPageExit);
+    window.addEventListener('beforeunload', onPageExit);
+    document.addEventListener('visibilitychange', onHiddenBeacon);
     return () => {
+      window.removeEventListener('pagehide', onPageExit);
+      window.removeEventListener('beforeunload', onPageExit);
+      document.removeEventListener('visibilitychange', onHiddenBeacon);
       soundEngine.stopRingtone();
       socket.disconnect();
       socketRef.current = null;
