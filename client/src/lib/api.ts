@@ -1,5 +1,17 @@
 import { ChatMessage, MemberSummary } from './types';
 
+export interface EcoUser {
+  spentUserId: number;
+  email: string;
+  name: string;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  user: EcoUser | null;
+  providerUrl?: string;
+}
+
 export interface MyRoomSummary {
   id: number;
   slug: string;
@@ -26,9 +38,11 @@ export interface RoomInfoResponse {
     createdAt?: string;
   };
   isMember: boolean;
+  canLinkAccount?: boolean;
   me?: {
     id: number;
     name: string;
+    email?: string | null;
     joinedAt?: string;
   };
   partner?: MemberSummary | null;
@@ -92,6 +106,18 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthMe: () => apiFetch<AuthMeResponse>('/api/auth/me'),
+
+  logoutAuth: () =>
+    apiFetch<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  linkRoomAccount: (slug: string) =>
+    apiFetch<{ ok: boolean; email: string }>(`/api/rooms/${encodeURIComponent(slug)}/link`, {
+      method: 'POST',
+    }),
+
   listMyRooms: () => apiFetch<{ rooms: MyRoomSummary[] }>('/api/rooms'),
 
   forgetRoom: (slug: string) =>

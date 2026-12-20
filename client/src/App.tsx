@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, MyRoomSummary, RoomInfoResponse } from './lib/api';
+import { api, EcoUser, MyRoomSummary, RoomInfoResponse } from './lib/api';
 import { formatLastSeen } from './lib/format';
 import { isPushSupported, syncPushIfGranted } from './lib/push';
 import {
@@ -53,8 +53,31 @@ export function App() {
 
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
   const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
+  const [ecoUser, setEcoUser] = useState<EcoUser | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [pendingShare, setPendingShare] = useState<PendingSharePayload | null>(null);
   const syncedPushSlugsRef = useRef<Set<string>>(new Set());
+
+  const refreshAuth = useCallback(async () => {
+    try {
+      const me = await api.getAuthMe();
+      setEcoUser(me.user);
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get('authError');
+    if (err) {
+      setAuthError(err);
+      params.delete('authError');
+      const qs = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    }
+    refreshAuth();
+  }, [refreshAuth]);
 
   useEffect(() => {
     let active = true;
@@ -147,12 +170,21 @@ export function App() {
     });
   };
 
+  const handleEcoLogout = async () => {
+    await api.logoutAuth().catch(() => undefined);
+    setEcoUser(null);
+    refreshMyRooms();
+  };
+
   return (
     <div className="app-dvh flex flex-col bg-surface-light text-stone-900 dark:bg-surface-dark dark:text-stone-100">
       {slug ? (
         <RoomGate
           slug={slug}
           dark={dark}
+          ecoUser={ecoUser}
+          authError={authError}
+          onClearAuthError={() => setAuthError(null)}
           myRoomsCount={myRooms.length}
           pendingShare={pendingShare}
           onConsumePendingShare={handleClearPendingShare}
@@ -166,6 +198,10 @@ export function App() {
       ) : (
         <CreateRoomScreen
           dark={dark}
+          ecoUser={ecoUser}
+          authError={authError}
+          onClearAuthError={() => setAuthError(null)}
+          onEcoLogout={handleEcoLogout}
           myRooms={myRooms}
           pendingShare={pendingShare}
           onClearPendingShare={handleClearPendingShare}
@@ -184,6 +220,10 @@ export function App() {
 
 interface CreateRoomScreenProps {
   dark: boolean;
+  ecoUser: EcoUser | null;
+  authError: string | null;
+  onClearAuthError: () => void;
+  onEcoLogout: () => void;
   myRooms: MyRoomSummary[];
   pendingShare: PendingSharePayload | null;
   onClearPendingShare: () => void;
@@ -195,6 +235,10 @@ interface CreateRoomScreenProps {
 
 function CreateRoomScreen({
   dark,
+  ecoUser,
+  authError,
+  onClearAuthError,
+  onEcoLogout,
   myRooms,
   pendingShare,
   onClearPendingShare,
@@ -211,6 +255,12 @@ function CreateRoomScreen({
   const [error, setError] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(myRooms.length === 0);
   const [sharePreviewUrl, setSharePreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (ecoUser?.name && !memberName) {
+      setMemberName(ecoUser.name);
+    }
+  }, [ecoUser?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const firstFile = pendingShare?.files?.[0];
@@ -266,6 +316,60 @@ function CreateRoomScreen({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center gap-4">
+        <section className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-4 shadow-sm border border-stone-200/80 dark:border-white/10">
+          {authError && (
+            <div className="mb-3 flex items-start justify-between gap-2 text-xs text-red-600 dark:text-red-400 bg-red-500/10 rounded-xl px-3 py-2">
+              <span>{authError}</span>
+              <button
+                type="button"
+                onClick={onClearAuthError}
+                aria-label="Dismiss error"
+                className="shrink-0 opacity-70 hover:opacity-100"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {ecoUser ? (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold text-sm flex items-center justify-center shrink-0">
+                  {(ecoUser.name || ecoUser.email).slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">{ecoUser.name}</div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                    {ecoUser.email}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onEcoLogout}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium bg-stone-100 dark:bg-surface-elevated hover:bg-stone-200 dark:hover:bg-white/10 shrink-0"
+              >
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold">Sync chats across devices</div>
+                <div className="text-xs text-stone-500 dark:text-stone-400">
+                  Sign in with your Spent App email so every device opens the same account.
+                </div>
+              </div>
+              <a
+                href="/api/auth/eco/start?returnTo=/"
+                className="inline-flex items-center justify-center px-4 min-h-[40px] rounded-2xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold whitespace-nowrap transition-colors shrink-0"
+              >
+                Continue with Spent App
+              </a>
+            </div>
+          )}
+        </section>
+
         {pendingShare && (
           <section className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-4 shadow-sm border-2 border-accent/60">
             <div className="flex items-start justify-between gap-2 mb-2.5">
@@ -538,6 +642,9 @@ function CreateRoomScreen({
 interface RoomGateProps {
   slug: string;
   dark: boolean;
+  ecoUser: EcoUser | null;
+  authError: string | null;
+  onClearAuthError: () => void;
   myRoomsCount: number;
   pendingShare: PendingSharePayload | null;
   onConsumePendingShare: () => void;
@@ -549,6 +656,9 @@ interface RoomGateProps {
 function RoomGate({
   slug,
   dark,
+  ecoUser,
+  authError,
+  onClearAuthError,
   myRoomsCount,
   pendingShare,
   onConsumePendingShare,
@@ -562,7 +672,15 @@ function RoomGate({
   const [memberName, setMemberName] = useState('');
   const [password, setPassword] = useState('');
   const [joining, setJoining] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkDismissed, setLinkDismissed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (ecoUser?.name && !memberName) {
+      setMemberName(ecoUser.name);
+    }
+  }, [ecoUser?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadRoom = async () => {
     setLoading(true);
@@ -635,19 +753,70 @@ function RoomGate({
     );
   }
 
+  const handleLinkAccount = async () => {
+    setLinking(true);
+    setError(null);
+    try {
+      await api.linkRoomAccount(slug);
+      setInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              canLinkAccount: false,
+              me: prev.me ? { ...prev.me, email: ecoUser?.email ?? prev.me.email } : prev.me,
+            }
+          : prev
+      );
+      onJoinedOrLoaded();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not link account');
+    } finally {
+      setLinking(false);
+    }
+  };
+
   if (info.isMember) {
     return (
-      <ChatRoom
-        slug={slug}
-        initialInfo={info}
-        dark={dark}
-        myRoomsCount={myRoomsCount}
-        pendingShare={pendingShare}
-        onConsumePendingShare={onConsumePendingShare}
-        onToggleTheme={onToggleTheme}
-        onGoHome={onExit}
-        onRoomDeleted={onExit}
-      />
+      <div className="flex-1 flex flex-col min-h-0">
+        {info.canLinkAccount && ecoUser && !linkDismissed && (
+          <div className="bg-accent/10 border-b border-accent/20 px-4 py-2 flex items-center justify-between gap-2 text-xs">
+            <span className="truncate">
+              Link this chat to <strong>{ecoUser.email}</strong> to open it on any device?
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={linking}
+                onClick={handleLinkAccount}
+                className="px-2.5 py-1 rounded-lg bg-accent text-white font-semibold disabled:opacity-60"
+              >
+                {linking ? 'Linking...' : 'Link email'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLinkDismissed(true)}
+                aria-label="Dismiss"
+                className="p-1 opacity-70 hover:opacity-100"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="flex-1 flex flex-col min-h-0">
+          <ChatRoom
+            slug={slug}
+            initialInfo={info}
+            dark={dark}
+            myRoomsCount={myRoomsCount}
+            pendingShare={pendingShare}
+            onConsumePendingShare={onConsumePendingShare}
+            onToggleTheme={onToggleTheme}
+            onGoHome={onExit}
+            onRoomDeleted={onExit}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -673,29 +842,88 @@ function RoomGate({
 
       <main className="flex-1 flex items-center justify-center">
         <div className="max-w-md w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-6 sm:p-8 border border-stone-200/80 dark:border-white/10">
+          {authError && (
+            <div className="mb-4 flex items-start justify-between gap-2 text-xs text-red-600 dark:text-red-400 bg-red-500/10 rounded-xl px-3.5 py-2.5">
+              <span>{authError}</span>
+              <button
+                type="button"
+                onClick={onClearAuthError}
+                aria-label="Dismiss error"
+                className="shrink-0 opacity-70 hover:opacity-100"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {info.room.isFull ? (
             <div className="text-center">
               <div className="w-12 h-12 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center mx-auto mb-4">
                 <LockIcon className="w-6 h-6" />
               </div>
               <h1 className="text-xl font-semibold mb-2">Room is full</h1>
-              <p className="text-sm text-stone-600 dark:text-stone-400 mb-6">
+              <p className="text-sm text-stone-600 dark:text-stone-400 mb-5">
                 &ldquo;{info.room.name}&rdquo; already has {info.room.maxMembers ?? 2} members and is closed to everyone else.
               </p>
-              <button
-                type="button"
-                onClick={onExit}
-                className="min-h-[44px] px-5 rounded-2xl bg-stone-200 dark:bg-surface-elevated font-medium"
-              >
-                Back to home
-              </button>
+              {!ecoUser ? (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    Already joined from another device? Sign in with your Spent App email to restore your chat.
+                  </p>
+                  <a
+                    href={`/api/auth/eco/start?returnTo=${encodeURIComponent(`/r/${slug}`)}`}
+                    className="w-full min-h-[46px] rounded-2xl bg-accent hover:bg-accent-hover text-white font-medium flex items-center justify-center transition-colors"
+                  >
+                    Continue with Spent App
+                  </a>
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="w-full min-h-[42px] px-5 rounded-2xl bg-stone-200 dark:bg-surface-elevated text-sm font-medium"
+                  >
+                    Back to home
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    Signed in as <strong>{ecoUser.email}</strong>, which is not a member of this room.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="min-h-[44px] px-5 rounded-2xl bg-stone-200 dark:bg-surface-elevated font-medium"
+                  >
+                    Back to home
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>
               <h1 className="text-xl font-semibold mb-1">Join &ldquo;{info.room.name}&rdquo;</h1>
-              <p className="text-sm text-stone-600 dark:text-stone-400 mb-5">
+              <p className="text-sm text-stone-600 dark:text-stone-400 mb-4">
                 Enter your name and the shared room password.
               </p>
+
+              {ecoUser ? (
+                <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs">
+                  Signed in as <strong>{ecoUser.email}</strong> — joining links this chat to your email so you never get duplicated on another device.
+                </div>
+              ) : (
+                <div className="mb-4 p-3 rounded-2xl bg-stone-100/90 dark:bg-surface-elevated flex flex-col gap-2">
+                  <span className="text-xs text-stone-600 dark:text-stone-300">
+                    Recommended: sign in with Spent App so your email is your unique ID across all devices.
+                  </span>
+                  <a
+                    href={`/api/auth/eco/start?returnTo=${encodeURIComponent(`/r/${slug}`)}`}
+                    className="w-full min-h-[40px] rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold flex items-center justify-center transition-colors"
+                  >
+                    Continue with Spent App
+                  </a>
+                </div>
+              )}
+
               <form onSubmit={handleJoin} className="space-y-4">
                 <div>
                   <label

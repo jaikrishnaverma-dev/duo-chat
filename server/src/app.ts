@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from './config/env.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { createRoomsRouter, RoomsRouterHooks } from './routes/rooms.js';
+import { createAuthRouter } from './routes/auth.js';
 import { createMessagesRouter } from './routes/messages.js';
 import { createPushRouter, PushRouterHooks } from './routes/push.js';
 import { createUploadsRouter } from './routes/uploads.js';
@@ -85,6 +86,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     res.json({ ok: true, service: 'duo' });
   });
 
+  app.use('/api/auth', createAuthRouter());
   app.use('/api/rooms', createRoomsRouter(options.roomHooks));
   app.use('/api/rooms/:slug/messages', createMessagesRouter());
   app.use('/api/rooms/:slug', createUploadsRouter());

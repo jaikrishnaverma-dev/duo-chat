@@ -31,6 +31,11 @@ const envSchema = z.object({
   VAPID_SUBJECT: z.string().optional().default('mailto:hello@example.com'),
   UPLOAD_DIR: z.string().default('./uploads'),
   MAX_UPLOAD_MB: z.coerce.number().positive().default(25),
+  SPENT_FRONTEND_URL: z.string().url().default('https://apptiva.in'),
+  SPENT_API_URL: z.string().url().default('https://apptiva.in/backend/api'),
+  ECO_APP_KEY: z.string().min(1).default('duo'),
+  ECO_CLIENT_SECRET: z.string().optional().default(''),
+  ECO_REDIRECT_URI: z.string().optional().default(''),
 });
 
 export type AppConfig = ReturnType<typeof loadConfig>;
@@ -47,11 +52,14 @@ export function loadConfig() {
   const data = parsed.data;
   const isProd = data.NODE_ENV === 'production';
   const cookieSecure = data.COOKIE_SECURE ?? (isProd && data.APP_URL.startsWith('https://'));
+  const ecoRedirectUri =
+    data.ECO_REDIRECT_URI || `${data.APP_URL.replace(/\/$/, '')}/api/auth/eco/callback`;
 
   return {
     ...data,
     isProd,
     cookieSecure,
+    ecoRedirectUri,
     messageKeyBuffer: Buffer.from(data.MESSAGE_KEY, 'hex'),
     uploadDirResolved: path.resolve(__dirname, '../../../', data.UPLOAD_DIR),
   };

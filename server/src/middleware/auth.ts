@@ -144,3 +144,79 @@ export async function requireRoomAuth(
     next(err);
   }
 }
+
+export interface EcoUserPayload {
+  spentUserId: number;
+  email: string;
+  name: string;
+}
+
+export const ECO_USER_COOKIE = 'duo_user';
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function signEcoUserToken(payload: EcoUserPayload): string {
+  return jwt.sign(
+    {
+      type: 'eco_user',
+      spentUserId: payload.spentUserId,
+      email: normalizeEmail(payload.email),
+      name: payload.name,
+    },
+    config.JWT_SECRET,
+    { expiresIn: '90d' }
+  );
+}
+
+export function verifyEcoUserToken(token: string | undefined): EcoUserPayload | null {
+  if (!token) return null;
+  try {
+    const decoded = jwt.verify(token, config.JWT_SECRET) as jwt.JwtPayload;
+    if (
+      decoded.type !== 'eco_user' ||
+      typeof decoded.spentUserId !== 'number' ||
+      typeof decoded.email !== 'string' ||
+      typeof decoded.name !== 'string'
+    ) {
+      return null;
+    }
+    const email = normalizeEmail(decoded.email);
+    if (!email) return null;
+    return {
+      spentUserId: decoded.spentUserId,
+      email,
+      name: decoded.name,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setEcoUserCookie(res: Response, payload: EcoUserPayload): void {
+  const token = signEcoUserToken(payload);
+  res.cookie(ECO_USER_COOKIE, token, {
+    httpOnly: true,
+    secure: config.cookieSecure,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 90 * 24 * 60 * 60 * 1000,
+  });
+}
+
+export function clearEcoUserCookie(res: Response): void {
+  res.clearCookie(ECO_USER_COOKIE, {
+    httpOnly: true,
+    secure: config.cookieSecure,
+    sameSite: 'lax',
+    path: '/',
+  });
+}
+
+export function extractEcoUserFromCookies(
+  cookies: Record<string, string | undefined> | undefined
+): EcoUserPayload | null {
+  if (!cookies) return null;
+  return verifyEcoUserToken(cookies[ECO_USER_COOKIE]);
+}

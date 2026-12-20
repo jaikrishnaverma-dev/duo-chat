@@ -16,6 +16,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   AuthenticatedRequest,
   clearSessionCookies,
+  extractEcoUserFromCookies,
   extractTokenFromCookies,
   requireRoomAuth,
   resolveVerifiedMember,
@@ -79,6 +80,56 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       }
 
       const seenRoomIds = new Set<number>();
+      const matchedMembers: Array<{
+        memberId: number;
+        roomId: number;
+        roomSlug: string;
+        roomName: string;
+        memberName: string;
+        email: string | null;
+      }> = [];
+
+      for (const cand of candidates) {
+        const verified = await resolveVerifiedMember(cand.token, cand.slug);
+        if (!verified) continue;
+        if (seenRoomIds.has(verified.roomId)) continue;
+        seenRoomIds.add(verified.roomId);
+        matchedMembers.push({
+          memberId: verified.memberId,
+          roomId: verified.roomId,
+          roomSlug: verified.roomSlug,
+          roomName: verified.roomName,
+          memberName: verified.memberName,
+          email: null,
+        });
+      }
+
+      // Also include every room linked to the signed-in Spent App email / user ID
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (ecoUser) {
+        const [ecoRows] = await pool.query<RowDataPacket[]>(
+          `SELECT m.id AS memberId, m.name AS memberName, m.email AS email,
+                  r.id AS roomId, r.slug AS roomSlug, r.name AS roomName
+           FROM members m
+           INNER JOIN rooms r ON r.id = m.room_id
+           WHERE m.email = ? OR m.spent_user_id = ?`,
+          [ecoUser.email, ecoUser.spentUserId]
+        );
+        for (const row of ecoRows) {
+          const rId = Number(row.roomId);
+          if (seenRoomIds.has(rId)) continue;
+          seenRoomIds.add(rId);
+          matchedMembers.push({
+            memberId: Number(row.memberId),
+            roomId: rId,
+            roomSlug: String(row.roomSlug),
+            roomName: String(row.roomName),
+            memberName: String(row.memberName),
+            email: row.email ? String(row.email) : null,
+          });
+        }
+      }
+
       const rooms: Array<{
         id: number;
         slug: string;
@@ -92,11 +143,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         lastActivityAt: string;
       }> = [];
 
-      for (const cand of candidates) {
-        const verified = await resolveVerifiedMember(cand.token, cand.slug);
-        if (!verified) continue;
-        if (seenRoomIds.has(verified.roomId)) continue;
-        seenRoomIds.add(verified.roomId);
+      for (const verified of matchedMembers) {
 
         const [roomMetaRows] = await pool.query<RowDataPacket[]>(
           'SELECT max_members FROM rooms WHERE id = ? LIMIT 1',
@@ -170,6 +217,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     const deviceToken = generateDeviceToken();
     const deviceTokenHash = hashToken(deviceToken);
+    const ecoUser = extractEcoUserFromCookies(req.cookies);
 
     const { roomId, memberId } = await withTransaction(async (conn) => {
       const [roomRes] = await conn.query<ResultSetHeader>(
@@ -179,8 +227,14 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       const createdRoomId = roomRes.insertId;
 
       const [memberRes] = await conn.query<ResultSetHeader>(
-        'INSERT INTO members (room_id, name, device_token_hash, last_seen_at) VALUES (?, ?, ?, NOW(3))',
-        [createdRoomId, memberName, deviceTokenHash]
+        'INSERT INTO members (room_id, name, spent_user_id, email, device_token_hash, last_seen_at) VALUES (?, ?, ?, ?, ?, NOW(3))',
+        [
+          createdRoomId,
+          memberName,
+          ecoUser ? ecoUser.spentUserId : null,
+          ecoUser ? ecoUser.email : null,
+          deviceTokenHash,
+        ]
       );
       const createdMemberId = memberRes.insertId;
 
@@ -260,7 +314,39 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const allowExtraMembers = maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount);
     const isFull = memberCount >= maxMembers;
     const token = extractTokenFromCookies(req.cookies, slug);
-    const verified = await resolveVerifiedMember(token, slug);
+    let verified = await resolveVerifiedMember(token, slug);
+    const ecoUser = extractEcoUserFromCookies(req.cookies);
+
+    // Cross-device auto-restore: if this device has no room cookie yet, match by verified Spent email/id
+    if (!verified && ecoUser) {
+      const [matchedRows] = await pool.query<RowDataPacket[]>(
+        `SELECT m.id AS memberId, m.name AS memberName, m.device_token_hash AS deviceTokenHash,
+                r.id AS roomId, r.slug AS roomSlug, r.name AS roomName
+         FROM members m
+         INNER JOIN rooms r ON r.id = m.room_id
+         WHERE r.id = ? AND (m.email = ? OR m.spent_user_id = ?)
+         LIMIT 1`,
+        [roomRow.id, ecoUser.email, ecoUser.spentUserId]
+      );
+      if (matchedRows.length > 0) {
+        const m = matchedRows[0];
+        verified = {
+          memberId: Number(m.memberId),
+          roomId: Number(m.roomId),
+          roomSlug: String(m.roomSlug),
+          deviceTokenHash: String(m.deviceTokenHash),
+          memberName: String(m.memberName),
+          roomName: String(m.roomName),
+        };
+        // Keep existing device_token_hash so other devices stay signed in
+        setSessionCookies(res, {
+          memberId: verified.memberId,
+          roomId: verified.roomId,
+          roomSlug: verified.roomSlug,
+          deviceTokenHash: verified.deviceTokenHash,
+        });
+      }
+    }
 
     if (!verified) {
       res.json({
@@ -278,7 +364,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     }
 
     const [memberRows] = await pool.query<RowDataPacket[]>(
-      'SELECT id, name, joined_at, last_seen_at FROM members WHERE room_id = ? ORDER BY id ASC',
+      'SELECT id, name, email, spent_user_id, joined_at, last_seen_at FROM members WHERE room_id = ? ORDER BY id ASC',
       [verified.roomId]
     );
 
@@ -292,6 +378,17 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     const me = memberRows.find((m) => Number(m.id) === verified.memberId);
     const partner = memberRows.find((m) => Number(m.id) !== verified.memberId) || null;
+    const myEmail = me?.email ? String(me.email) : null;
+    const emailTakenByOther = Boolean(
+      ecoUser &&
+        memberRows.some(
+          (m) =>
+            Number(m.id) !== verified.memberId &&
+            ((m.email && String(m.email) === ecoUser.email) ||
+              (m.spent_user_id && Number(m.spent_user_id) === ecoUser.spentUserId))
+        )
+    );
+    const canLinkAccount = Boolean(ecoUser && !myEmail && !emailTakenByOther);
     const members = memberRows.map((m) => ({
       id: Number(m.id),
       name: String(m.name),
@@ -312,9 +409,15 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         createdAt: roomRow.created_at,
       },
       isMember: true,
+      canLinkAccount,
       me: me
-        ? { id: Number(me.id), name: String(me.name), joinedAt: me.joined_at }
-        : { id: verified.memberId, name: verified.memberName },
+        ? {
+            id: Number(me.id),
+            name: String(me.name),
+            email: myEmail,
+            joinedAt: me.joined_at,
+          }
+        : { id: verified.memberId, name: verified.memberName, email: null },
       partner: partner
         ? {
             id: Number(partner.id),
@@ -335,7 +438,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     }
     const slug = slugCheck.data;
 
-    // If already a verified member of this room, return existing session
+    // If already a verified member of this room by cookie, return existing session
     const existingToken = extractTokenFromCookies(req.cookies, slug);
     const existingMember = await resolveVerifiedMember(existingToken, slug);
     if (existingMember) {
@@ -352,6 +455,42 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         rejoined: true,
       });
       return;
+    }
+
+    // If signed in with Spent App and already in this room by email/spent_user_id, rejoin without creating a duplicate member
+    const ecoUser = extractEcoUserFromCookies(req.cookies);
+    if (ecoUser) {
+      const [existingEmailRows] = await pool.query<RowDataPacket[]>(
+        `SELECT m.id AS memberId, m.name AS memberName, m.device_token_hash AS deviceTokenHash,
+                r.id AS roomId, r.slug AS roomSlug, r.name AS roomName
+         FROM members m
+         INNER JOIN rooms r ON r.id = m.room_id
+         WHERE r.slug = ? AND (m.email = ? OR m.spent_user_id = ?)
+         LIMIT 1`,
+        [slug, ecoUser.email, ecoUser.spentUserId]
+      );
+      if (existingEmailRows.length > 0) {
+        const m = existingEmailRows[0];
+        setSessionCookies(res, {
+          memberId: Number(m.memberId),
+          roomId: Number(m.roomId),
+          roomSlug: String(m.roomSlug),
+          deviceTokenHash: String(m.deviceTokenHash),
+        });
+        res.json({
+          room: {
+            id: Number(m.roomId),
+            slug: String(m.roomSlug),
+            name: String(m.roomName),
+          },
+          member: {
+            id: Number(m.memberId),
+            name: String(m.memberName),
+          },
+          rejoined: true,
+        });
+        return;
+      }
     }
 
     const parsed = joinRoomSchema.safeParse(req.body);
@@ -405,8 +544,14 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         }
 
         const [memberRes] = await conn.query<ResultSetHeader>(
-          'INSERT INTO members (room_id, name, device_token_hash, last_seen_at) VALUES (?, ?, ?, NOW(3))',
-          [room.id, memberName, deviceTokenHash]
+          'INSERT INTO members (room_id, name, spent_user_id, email, device_token_hash, last_seen_at) VALUES (?, ?, ?, ?, ?, NOW(3))',
+          [
+            room.id,
+            memberName,
+            ecoUser ? ecoUser.spentUserId : null,
+            ecoUser ? ecoUser.email : null,
+            deviceTokenHash,
+          ]
         );
         const memberId = memberRes.insertId;
 
@@ -643,6 +788,67 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
   }));
+
+  router.post(
+    '/:slug/link',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (!ecoUser) {
+        res.status(401).json({ error: 'Please sign in with Spent App first.' });
+        return;
+      }
+
+      try {
+        await withTransaction(async (conn) => {
+          const [rows] = await conn.query<RowDataPacket[]>(
+            'SELECT id, email, spent_user_id FROM members WHERE room_id = ? FOR UPDATE',
+            [auth.roomId]
+          );
+          const me = rows.find((m) => Number(m.id) === auth.memberId);
+          if (!me) {
+            throw new Error('MEMBER_NOT_FOUND');
+          }
+          if (me.email) {
+            throw new Error('ALREADY_LINKED');
+          }
+          const conflict = rows.some(
+            (m) =>
+              Number(m.id) !== auth.memberId &&
+              ((m.email && String(m.email) === ecoUser.email) ||
+                (m.spent_user_id && Number(m.spent_user_id) === ecoUser.spentUserId))
+          );
+          if (conflict) {
+            throw new Error('EMAIL_ALREADY_IN_ROOM');
+          }
+
+          await conn.query(
+            'UPDATE members SET email = ?, spent_user_id = ? WHERE id = ?',
+            [ecoUser.email, ecoUser.spentUserId, auth.memberId]
+          );
+        });
+
+        res.json({ ok: true, email: ecoUser.email });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'EMAIL_ALREADY_IN_ROOM') {
+          res.status(409).json({
+            error: 'This email is already linked to another member in this room.',
+          });
+          return;
+        }
+        if (err instanceof Error && err.message === 'ALREADY_LINKED') {
+          res.status(409).json({ error: 'This member is already linked to an email account.' });
+          return;
+        }
+        if (err instanceof Error && err.message === 'MEMBER_NOT_FOUND') {
+          res.status(404).json({ error: 'Member not found.' });
+          return;
+        }
+        throw err;
+      }
+    })
+  );
 
   router.post(
     '/:slug/forget',
