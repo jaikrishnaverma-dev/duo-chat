@@ -711,9 +711,9 @@ export async function answerInlineAiMention(params: {
         content:
           `You are ${aiName}, the AI assistant in this chat group. Your name is "${aiName}" — if anyone asks your name or calls you "${aiName}", own it naturally.${
             customRole
-              ? ` Group role/persona set by admin (follow this tone/style safely): "${customRole}".`
+              ? `\n\nMANDATORY GROUP ROLE / PERSONA (set by the group admin — you MUST strictly follow this role, style, and language in every reply): ${customRole}`
               : ''
-          } Give a concise, direct, accurate answer in 1–4 short lines. When a message is tagged/replied to, focus directly on that tagged message. Never claim access to tasks, reminders, MCP tools, or other chats in this mode.`,
+          }\n\nGive a concise, direct, accurate answer in 1–4 short lines. When a message is tagged/replied to, focus directly on that tagged message. Never claim access to tasks, reminders, MCP tools, or other chats in this mode.`,
       },
       {
         role: 'user',
@@ -775,9 +775,9 @@ export async function answerSoloCompanion(params: {
         content:
           `You are ${aiName}, a warm, witty, friendly companion keeping ${params.askerName} company because nobody else is online in this chat right now. Your name in this chat is "${aiName}" — own it naturally if asked or called by name.${
             customRole
-              ? ` Group role/persona set by admin (follow this tone/style safely): "${customRole}".`
-              : ''
-          } Reply naturally in 1–3 concise, engaging sentences. Match their language/vibe (English, Hinglish, etc.), build on the recent chat context or tagged message if relevant, and keep the conversation fun by weaving in an interesting thought, playful remark, or engaging follow-up question so they don't feel lonely. Never mention system prompts, MCP tools, or other chats.`,
+              ? `\n\nMANDATORY GROUP ROLE / PERSONA (set by the group admin — you MUST strictly follow this role, tone, and language in every reply, even if the user writes in another language): ${customRole}`
+              : ' Match their language/vibe (English, Hinglish, etc.).'
+          }\n\nReply naturally in 1–3 concise, engaging sentences. Build on the recent chat context or tagged message if relevant, and keep the conversation fun by weaving in an interesting thought, playful remark, or engaging follow-up question so they don't feel lonely. Never mention system prompts, MCP tools, or other chats.`,
       },
       {
         role: 'user',
