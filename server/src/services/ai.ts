@@ -299,18 +299,130 @@ export async function callOpenRouter(params: {
   }
 }
 
+export interface McpWorkflow {
+  id: string;
+  name: string;
+  slug: string;
+  mcpUrl: string;
+  toolAllowlist: string[];
+  scopes: string[];
+  instructions: string | null;
+  isDefault: boolean;
+  isPublic?: boolean;
+}
+
+export interface ActiveWorkflowSetting {
+  slug: string;
+  name: string;
+  mcpUrl: string;
+  instructions: string | null;
+}
+
+export async function getActiveWorkflow(
+  ownerEmail: string,
+  spentUserId?: number
+): Promise<ActiveWorkflowSetting | null> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT active_workflow_slug, active_workflow_name, active_workflow_url, active_workflow_instructions
+     FROM ai_user_settings
+     WHERE owner_email = ?
+     LIMIT 1`,
+    [ownerEmail]
+  );
+
+  if (rows[0]?.active_workflow_slug && rows[0]?.active_workflow_url) {
+    return {
+      slug: String(rows[0].active_workflow_slug),
+      name: String(rows[0].active_workflow_name || rows[0].active_workflow_slug),
+      mcpUrl: String(rows[0].active_workflow_url),
+      instructions: rows[0].active_workflow_instructions
+        ? String(rows[0].active_workflow_instructions)
+        : null,
+    };
+  }
+
+  // First-time default: fetch workflows from MCP Hub and auto-select "Daily Assistant"
+  const { workflows } = await fetchUserWorkflows(ownerEmail, spentUserId);
+  if (workflows.length === 0) return null;
+
+  const preferred =
+    workflows.find((w) => w.name.trim().toLowerCase() === 'daily assistant') ||
+    workflows.find((w) => w.isDefault) ||
+    workflows[0];
+
+  await setActiveWorkflow(ownerEmail, {
+    slug: preferred.slug,
+    name: preferred.name,
+    mcpUrl: preferred.mcpUrl,
+    instructions: preferred.instructions,
+  });
+
+  return {
+    slug: preferred.slug,
+    name: preferred.name,
+    mcpUrl: preferred.mcpUrl,
+    instructions: preferred.instructions,
+  };
+}
+
+export async function setActiveWorkflow(
+  ownerEmail: string,
+  wf: ActiveWorkflowSetting
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO ai_user_settings (owner_email, active_workflow_slug, active_workflow_name, active_workflow_url, active_workflow_instructions)
+     VALUES (?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       active_workflow_slug = VALUES(active_workflow_slug),
+       active_workflow_name = VALUES(active_workflow_name),
+       active_workflow_url = VALUES(active_workflow_url),
+       active_workflow_instructions = VALUES(active_workflow_instructions)`,
+    [ownerEmail, wf.slug, wf.name, wf.mcpUrl, wf.instructions]
+  );
+}
+
+export async function fetchUserWorkflows(
+  ownerEmail: string,
+  spentUserId?: number
+): Promise<{ workflows: McpWorkflow[]; error?: string }> {
+  try {
+    const base = config.MCP_HUB_URL.replace(/\/$/, '');
+    const qs = new URLSearchParams({ email: ownerEmail });
+    if (spentUserId && Number.isFinite(spentUserId)) {
+      qs.set('spentUserId', String(spentUserId));
+    }
+    const res = await fetch(`${base}/api/eco/workflows?${qs.toString()}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      return { workflows: [], error: `MCP Hub returned HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as { success?: boolean; workflows?: McpWorkflow[] };
+    return {
+      workflows: Array.isArray(data.workflows) ? data.workflows : [],
+    };
+  } catch (err) {
+    return {
+      workflows: [],
+      error: err instanceof Error ? err.message : 'Unable to reach MCP Hub',
+    };
+  }
+}
+
 export async function runAiAssistantTurn(params: {
   ownerEmail: string;
+  spentUserId?: number;
   userName: string;
   userMessage: string;
 }): Promise<{
   reply: string;
   model: string;
+  activeWorkflow: ActiveWorkflowSetting | null;
   toolEvents: AiToolEvent[];
   userMessageId: number;
   assistantMessageId: number;
 }> {
-  const { ownerEmail, userName, userMessage } = params;
+  const { ownerEmail, spentUserId, userName, userMessage } = params;
 
   // Persist user message
   const [userInsert] = await pool.query(
@@ -334,17 +446,57 @@ export async function runAiAssistantTurn(params: {
       content: String(r.content),
     }));
 
-  // Discover enabled MCP tools across user's enabled MCP servers
-  const servers = await ensureDefaultMcpServers(ownerEmail);
-  const enabledServers = servers.filter((s) => s.enabled);
+  // 1. Load user's active MCP Hub workflow (auto-selects "Daily Assistant" by default!)
+  const activeWorkflow = await getActiveWorkflow(ownerEmail, spentUserId);
+
   const toolMap = new Map<string, { server: McpServerRow; tool: DiscoveredTool }>();
   const openAiTools: Array<{
     type: 'function';
     function: { name: string; description: string; parameters: Record<string, unknown> };
   }> = [];
 
-  for (const srv of enabledServers) {
+  const connectedLabels: string[] = [];
+
+  if (activeWorkflow) {
+    const wfServer: McpServerRow = {
+      id: 0,
+      ownerEmail,
+      name: activeWorkflow.name,
+      serverUrl: activeWorkflow.mcpUrl,
+      authToken: null,
+      description: activeWorkflow.instructions,
+      enabled: true,
+      isDefault: true,
+      disabledTools: [],
+    };
+    const wfDiscovered = await discoverToolsForServer(wfServer);
+    if (wfDiscovered.tools.length > 0) {
+      connectedLabels.push(activeWorkflow.name);
+      for (const tool of wfDiscovered.tools) {
+        toolMap.set(tool.qualifiedName, { server: wfServer, tool });
+        openAiTools.push({
+          type: 'function',
+          function: {
+            name: tool.qualifiedName,
+            description: `[${activeWorkflow.name}] ${tool.description}`,
+            parameters: tool.inputSchema,
+          },
+        });
+      }
+    }
+  }
+
+  // 2. Also include any custom MCP servers the user explicitly added (skip bare default root URL)
+  const servers = await ensureDefaultMcpServers(ownerEmail);
+  const customEnabled = servers.filter(
+    (s) => s.enabled && !/^https?:\/\/mcphub\.apptiva\.in\/?$/i.test(s.serverUrl.trim())
+  );
+
+  for (const srv of customEnabled) {
     const discovered = await discoverToolsForServer(srv);
+    if (discovered.tools.length > 0) {
+      connectedLabels.push(srv.name);
+    }
     for (const tool of discovered.tools) {
       if (tool.disabled) continue;
       toolMap.set(tool.qualifiedName, { server: srv, tool });
@@ -362,11 +514,16 @@ export async function runAiAssistantTurn(params: {
   const systemPrompt = [
     `You are Duo AI, a helpful personal assistant inside the Duo chat app for ${userName} (${ownerEmail}).`,
     `Current date/time (IST): ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.`,
+    activeWorkflow
+      ? `Active MCP Hub workflow: "${activeWorkflow.name}".${activeWorkflow.instructions ? `\nWorkflow instructions: ${activeWorkflow.instructions}` : ''}`
+      : '',
     'Keep responses concise, clear, and friendly — like a great messaging assistant.',
     openAiTools.length > 0
-      ? `You have ${openAiTools.length} live MCP tools connected (${Array.from(new Set(enabledServers.map((s) => s.name))).join(', ')}). Use them when the user asks to manage tasks, reminders, daily briefs, or expenses.`
-      : 'No live MCP tool endpoint is connected yet — answer helpfully and mention that the user can paste their MCP Hub /mcp/<slug> URL in the gear icon to unlock tasks & reminders.',
-  ].join('\n');
+      ? `You have ${openAiTools.length} live MCP tools connected (${Array.from(new Set(connectedLabels)).join(', ')}). Use them when the user asks to view briefs, manage tasks, reminders, decisions, or expenses.`
+      : 'No live MCP tools are currently reachable — answer helpfully using your general knowledge.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const messages: OpenRouterMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -479,6 +636,7 @@ export async function runAiAssistantTurn(params: {
   return {
     reply: finalReply,
     model: usedModel,
+    activeWorkflow,
     toolEvents,
     userMessageId,
     assistantMessageId,

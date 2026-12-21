@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, AiChatMessage, AiMcpServer, EcoUser } from '../lib/api';
+import { ActiveWorkflow, api, AiChatMessage, AiMcpServer, AiMcpWorkflow, EcoUser } from '../lib/api';
 import { ChevronLeftIcon, CloseIcon, SendIcon, TrashIcon } from './Icons';
 
 interface AiAssistantPageProps {
@@ -21,8 +21,14 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // MCP drawer state
+  // MCP Hub workflows (single active workflow at a time; Daily Assistant by default)
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [workflows, setWorkflows] = useState<AiMcpWorkflow[]>([]);
+  const [activeWorkflow, setActiveWorkflow] = useState<ActiveWorkflow | null>(null);
+  const [loadingWorkflows, setLoadingWorkflows] = useState(false);
+  const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
+  const [showCustomMcp, setShowCustomMcp] = useState(false);
+
   const [servers, setServers] = useState<AiMcpServer[]>([]);
   const [loadingServers, setLoadingServers] = useState(false);
   const [editingServerId, setEditingServerId] = useState<number | null>(null);
@@ -37,17 +43,32 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
 
   const endRef = useRef<HTMLDivElement | null>(null);
 
+  const loadWorkflows = async () => {
+    if (!ecoUser) return;
+    setLoadingWorkflows(true);
+    try {
+      const res = await api.getAiWorkflows();
+      setWorkflows(res.workflows || []);
+      setActiveWorkflow(res.activeWorkflow || null);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingWorkflows(false);
+    }
+  };
+
   useEffect(() => {
     if (!ecoUser) {
       setLoading(false);
       return;
     }
+    loadWorkflows();
     api
       .getAiMessages()
       .then((res) => setMessages(res.messages || []))
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load AI chat'))
       .finally(() => setLoading(false));
-  }, [ecoUser]);
+  }, [ecoUser]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -67,8 +88,26 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
   };
 
   useEffect(() => {
-    if (mcpOpen) loadServers(true);
-  }, [mcpOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (mcpOpen) {
+      loadWorkflows();
+      if (showCustomMcp) loadServers(true);
+    }
+  }, [mcpOpen, showCustomMcp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSelectWorkflow = async (wf: AiMcpWorkflow) => {
+    setSwitchingSlug(wf.slug);
+    try {
+      const res = await api.setActiveAiWorkflow({
+        slug: wf.slug,
+        name: wf.name,
+        mcpUrl: wf.mcpUrl,
+        instructions: wf.instructions,
+      });
+      setActiveWorkflow(res.activeWorkflow);
+    } finally {
+      setSwitchingSlug(null);
+    }
+  };
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
@@ -159,7 +198,9 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
     await loadServers(true);
   };
 
-  const enabledCount = servers.filter((s) => s.enabled).length;
+  const customServers = servers.filter(
+    (s) => !/^https?:\/\/mcphub\.apptiva\.in\/?$/i.test(s.serverUrl.trim())
+  );
 
   return (
     <div className="flex flex-col w-full max-w-2xl mx-auto h-full bg-surface-light dark:bg-surface-dark relative overflow-hidden">
@@ -187,7 +228,11 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
               </span>
             </div>
             <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
-              {sending ? 'Thinking...' : 'Assistant · Tasks, reminders & MCP Hub'}
+              {sending
+                ? 'Thinking...'
+                : activeWorkflow
+                  ? `Workflow: ${activeWorkflow.name}`
+                  : 'Assistant · Daily Assistant & MCP Hub'}
             </p>
           </div>
         </div>
@@ -198,10 +243,10 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
               <button
                 type="button"
                 onClick={() => setMcpOpen(true)}
-                className="px-2.5 min-h-[36px] rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold"
-                title="Configure MCP servers & tools"
+                className="max-w-[140px] truncate px-2.5 min-h-[36px] rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold"
+                title="Switch MCP Hub workflow"
               >
-                MCP{enabledCount > 0 ? ` (${enabledCount})` : ''}
+                {activeWorkflow ? activeWorkflow.name : 'Workflows'}
               </button>
               {messages.length > 0 && (
                 <button
@@ -367,9 +412,9 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
           >
             <div className="px-5 py-3.5 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold">MCP Servers &amp; Tools</h2>
+                <h2 className="text-base font-bold">MCP Hub Workflows</h2>
                 <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Only enabled in Duo AI chat (never inside group @ai calls)
+                  Choose 1 active workflow at a time · Synced from mcphub.apptiva.in
                 </p>
               </div>
               <button type="button" onClick={() => setMcpOpen(false)} className="p-1 text-stone-400">
@@ -377,11 +422,105 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {loadingServers ? (
-                <div className="text-xs text-center text-stone-500 py-4">Discovering MCP tools...</div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {loadingWorkflows ? (
+                <div className="text-xs text-center text-stone-500 py-4">
+                  Loading workflows from MCP Hub...
+                </div>
+              ) : workflows.length === 0 ? (
+                <div className="text-xs text-center text-stone-500 bg-stone-100 dark:bg-surface-elevated rounded-2xl p-4">
+                  No workflows found from MCP Hub right now. Try refreshing in a moment.
+                </div>
               ) : (
-                servers.map((srv) => (
+                <div className="space-y-2">
+                  {workflows.map((wf) => {
+                    const selected = activeWorkflow?.slug === wf.slug;
+                    const busy = switchingSlug === wf.slug;
+                    return (
+                      <button
+                        key={wf.slug}
+                        type="button"
+                        disabled={Boolean(switchingSlug)}
+                        onClick={() => handleSelectWorkflow(wf)}
+                        className={`w-full text-left rounded-2xl p-3.5 border transition-colors ${
+                          selected
+                            ? 'bg-indigo-500/12 border-indigo-500'
+                            : 'bg-stone-100 dark:bg-surface-elevated border-transparent hover:border-indigo-400/50'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-semibold">{wf.name}</span>
+                              {wf.isDefault && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold uppercase">
+                                  Default
+                                </span>
+                              )}
+                              <span className="text-[10px] text-stone-500">
+                                {wf.toolAllowlist.length} tools
+                              </span>
+                            </div>
+                            {wf.instructions && (
+                              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 line-clamp-2">
+                                {wf.instructions}
+                              </p>
+                            )}
+                            {wf.toolAllowlist.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-2">
+                                {wf.toolAllowlist.slice(0, 5).map((t) => (
+                                  <span
+                                    key={t}
+                                    className="px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/10 font-mono text-[9px] text-stone-600 dark:text-stone-300"
+                                  >
+                                    {t}
+                                  </span>
+                                ))}
+                                {wf.toolAllowlist.length > 5 && (
+                                  <span className="px-1.5 py-0.5 text-[9px] text-stone-500">
+                                    +{wf.toolAllowlist.length - 5} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              selected
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-stone-300 dark:border-stone-600'
+                            }`}
+                          >
+                            {busy ? (
+                              <span className="text-[9px]">…</span>
+                            ) : selected ? (
+                              <span className="text-[11px] font-bold">✓</span>
+                            ) : null}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Subtle Advanced Section: Custom MCP Servers */}
+              <div className="pt-2 border-t border-stone-200/70 dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setShowCustomMcp((v) => !v)}
+                  className="text-xs font-semibold text-stone-500 hover:text-indigo-500"
+                >
+                  {showCustomMcp ? '▾ Hide custom MCP servers' : '▸ Advanced: Add custom MCP server'}
+                </button>
+              </div>
+
+              {showCustomMcp && (
+                <div className="space-y-3">
+              {loadingServers ? (
+                <div className="text-xs text-center text-stone-500 py-2">Loading custom servers...</div>
+              ) : (
+                customServers.map((srv) => (
                   <div
                     key={srv.id}
                     className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5"
@@ -539,6 +678,8 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
                   Add MCP Server
                 </button>
               </form>
+                </div>
+              )}
             </div>
           </div>
         </div>

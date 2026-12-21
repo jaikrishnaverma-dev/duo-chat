@@ -205,7 +205,44 @@ export interface AiMcpServer {
   statusError?: string;
 }
 
+export interface AiMcpWorkflow {
+  id: string;
+  name: string;
+  slug: string;
+  mcpUrl: string;
+  toolAllowlist: string[];
+  scopes: string[];
+  instructions: string | null;
+  isDefault: boolean;
+}
+
+export interface ActiveWorkflow {
+  slug: string;
+  name: string;
+  mcpUrl: string;
+  instructions: string | null;
+}
+
 export const api = {
+  getAiWorkflows: () =>
+    apiFetch<{
+      workflows: AiMcpWorkflow[];
+      activeWorkflow: ActiveWorkflow | null;
+      activeSlug: string | null;
+      error?: string;
+    }>('/api/ai/workflows'),
+
+  setActiveAiWorkflow: (payload: {
+    slug: string;
+    name: string;
+    mcpUrl: string;
+    instructions?: string | null;
+  }) =>
+    apiFetch<{ ok: boolean; activeWorkflow: ActiveWorkflow }>('/api/ai/workflows/active', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   getAiMessages: () => apiFetch<{ messages: AiChatMessage[] }>('/api/ai/messages'),
 
   sendAiMessage: (message: string) =>

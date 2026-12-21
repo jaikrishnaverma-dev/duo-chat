@@ -7,8 +7,18 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   discoverToolsForServer,
   ensureDefaultMcpServers,
+  fetchUserWorkflows,
+  getActiveWorkflow,
   runAiAssistantTurn,
+  setActiveWorkflow,
 } from '../services/ai.js';
+
+const setWorkflowSchema = z.object({
+  slug: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(120),
+  mcpUrl: z.string().trim().url().max(512),
+  instructions: z.string().max(4000).nullable().optional(),
+});
 
 const chatSchema = z.object({
   message: z.string().trim().min(1, 'Message is required').max(4000),
@@ -83,7 +93,68 @@ export function createAiRouter(): Router {
     })
   );
 
-  // Send a message to Duo AI Assistant (with MCP tool calling!)
+  // List all MCP Hub workflows for the signed-in user (auto-selects Daily Assistant by default)
+  router.get(
+    '/workflows',
+    asyncHandler(async (req: Request, res: Response) => {
+      setNoStore(res);
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (!ecoUser) {
+        res.status(401).json({ error: 'Please sign in with Spent App.' });
+        return;
+      }
+
+      const [{ workflows, error }, active] = await Promise.all([
+        fetchUserWorkflows(ecoUser.email, ecoUser.spentUserId),
+        getActiveWorkflow(ecoUser.email, ecoUser.spentUserId),
+      ]);
+
+      res.json({
+        workflows,
+        activeWorkflow: active,
+        activeSlug: active?.slug ?? null,
+        error,
+      });
+    })
+  );
+
+  // Switch the single active MCP Hub workflow (one workflow active at a time)
+  router.put(
+    '/workflows/active',
+    asyncHandler(async (req: Request, res: Response) => {
+      setNoStore(res);
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (!ecoUser) {
+        res.status(401).json({ error: 'Please sign in with Spent App.' });
+        return;
+      }
+
+      const parsed = setWorkflowSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid workflow' });
+        return;
+      }
+
+      await setActiveWorkflow(ecoUser.email, {
+        slug: parsed.data.slug,
+        name: parsed.data.name,
+        mcpUrl: parsed.data.mcpUrl,
+        instructions: parsed.data.instructions ?? null,
+      });
+
+      res.json({
+        ok: true,
+        activeWorkflow: {
+          slug: parsed.data.slug,
+          name: parsed.data.name,
+          mcpUrl: parsed.data.mcpUrl,
+          instructions: parsed.data.instructions ?? null,
+        },
+      });
+    })
+  );
+
+  // Send a message to Duo AI Assistant (with active MCP Hub workflow + tool calling!)
   router.post(
     '/chat',
     asyncHandler(async (req: Request, res: Response) => {
@@ -102,6 +173,7 @@ export function createAiRouter(): Router {
 
       const result = await runAiAssistantTurn({
         ownerEmail: ecoUser.email,
+        spentUserId: ecoUser.spentUserId,
         userName: ecoUser.name,
         userMessage: parsed.data.message,
       });
@@ -109,6 +181,7 @@ export function createAiRouter(): Router {
       res.json({
         ok: true,
         userMessageId: result.userMessageId,
+        activeWorkflow: result.activeWorkflow,
         assistantMessage: {
           id: result.assistantMessageId,
           role: 'assistant',
