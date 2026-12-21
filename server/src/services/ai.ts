@@ -717,16 +717,16 @@ export async function answerSoloCompanion(params: {
   userMessage: string;
   recentLines: string[];
   taggedMessage?: { senderName: string; text: string } | null;
-}): Promise<string | null> {
+}): Promise<{ text: string | null; error?: string }> {
   const now = Date.now();
   const last = roomAiCooldown.get(params.roomId) || 0;
   if (now - last < 2000) {
-    return null;
+    return { text: null };
   }
   roomAiCooldown.set(params.roomId, now);
 
   const msg = params.userMessage.trim();
-  if (!msg) return null;
+  if (!msg) return { text: null };
 
   const taggedBlock =
     params.taggedMessage && params.taggedMessage.text.trim()
@@ -755,8 +755,11 @@ export async function answerSoloCompanion(params: {
   });
 
   if (!res.ok || !res.message?.content) {
-    return null;
+    return {
+      text: null,
+      error: res.error || 'Duo AI could not respond right now. Please try again.',
+    };
   }
 
-  return res.message.content.trim();
+  return { text: res.message.content.trim() };
 }

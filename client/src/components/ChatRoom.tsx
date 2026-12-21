@@ -616,16 +616,26 @@ export function ChatRoom({
       }
     });
 
-    socket.on('ai:thinking', ({ thinking }: { thinking: boolean }) => {
+    socket.on('ai:thinking', ({ thinking, error }: { thinking: boolean; error?: string }) => {
       if (aiThinkingTimerRef.current) {
         window.clearTimeout(aiThinkingTimerRef.current);
         aiThinkingTimerRef.current = null;
       }
-      setAiThinking(Boolean(thinking));
       if (thinking) {
+        const el = scrollRef.current;
+        if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+          shouldScrollToBottomRef.current = true;
+        }
+        setAiThinking(true);
         aiThinkingTimerRef.current = window.setTimeout(() => {
           setAiThinking(false);
-        }, 25_000);
+          showToast('Duo AI took too long to respond.');
+        }, 45_000);
+      } else {
+        setAiThinking(false);
+        if (error) {
+          showToast(error);
+        }
       }
     });
 
@@ -1395,19 +1405,21 @@ export function ChatRoom({
                   <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
                     {!connected
                       ? 'Reconnecting...'
-                      : !partner
-                        ? isGroupChat
-                          ? 'Group · Waiting for members'
-                          : 'Private 1-to-1 · Waiting to join'
-                        : partnerTyping
+                      : aiThinking
+                        ? <span className="text-emerald-600 dark:text-emerald-300 font-medium">✨ Duo AI is thinking...</span>
+                        : !partner
                           ? isGroupChat
-                            ? `${typingMemberIds.map((id) => memberNameById.get(id) || 'Someone').join(', ')} typing...`
-                            : 'typing...'
-                          : isGroupChat
-                            ? `${otherMembers.filter((m) => onlineMemberIds.includes(m.id)).length + 1} of ${members.length} online`
-                            : partnerOnline
-                              ? 'online'
-                              : formatLastSeen(partner.lastSeenAt)}
+                            ? 'Group · Waiting for members'
+                            : 'Private 1-to-1 · Waiting to join'
+                          : partnerTyping
+                            ? isGroupChat
+                              ? `${typingMemberIds.map((id) => memberNameById.get(id) || 'Someone').join(', ')} typing...`
+                              : 'typing...'
+                            : isGroupChat
+                              ? `${otherMembers.filter((m) => onlineMemberIds.includes(m.id)).length + 1} of ${members.length} online`
+                              : partnerOnline
+                                ? 'online'
+                                : formatLastSeen(partner.lastSeenAt)}
                   </p>
                 </div>
               </>

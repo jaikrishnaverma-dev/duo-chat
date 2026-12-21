@@ -361,6 +361,7 @@ export function setupSocketServer(
                 thinking: true,
                 askerName: auth.memberName,
               });
+              let aiErrorNotice: string | undefined;
               try {
                 let taggedMessage: { senderName: string; text: string } | null = null;
                 if (message.replyTo) {
@@ -415,21 +416,26 @@ export function setupSocketServer(
                   }
                 }).filter(Boolean);
 
-                const aiAnswer = mentionMatch
-                  ? await answerInlineAiMention({
-                      roomId: auth.roomId,
-                      askerName: auth.memberName,
-                      question,
-                      recentLines,
-                      taggedMessage,
-                    })
-                  : await answerSoloCompanion({
-                      roomId: auth.roomId,
-                      askerName: auth.memberName,
-                      userMessage: question,
-                      recentLines,
-                      taggedMessage,
-                    });
+                let aiAnswer: string | null = null;
+                if (mentionMatch) {
+                  aiAnswer = await answerInlineAiMention({
+                    roomId: auth.roomId,
+                    askerName: auth.memberName,
+                    question,
+                    recentLines,
+                    taggedMessage,
+                  });
+                } else {
+                  const solo = await answerSoloCompanion({
+                    roomId: auth.roomId,
+                    askerName: auth.memberName,
+                    userMessage: question,
+                    recentLines,
+                    taggedMessage,
+                  });
+                  aiAnswer = solo.text;
+                  aiErrorNotice = solo.error;
+                }
 
                 if (!aiAnswer) return;
 
@@ -444,8 +450,12 @@ export function setupSocketServer(
                 io.to(roomChannel).emit('message:new', { message: aiMessage });
               } catch (aiErr) {
                 console.error('[ai] inline/solo @ai error:', aiErr);
+                aiErrorNotice = 'Duo AI failed to respond. Please try again.';
               } finally {
-                io.to(roomChannel).emit('ai:thinking', { thinking: false });
+                io.to(roomChannel).emit('ai:thinking', {
+                  thinking: false,
+                  ...(aiErrorNotice ? { error: aiErrorNotice } : {}),
+                });
               }
             })();
           }
