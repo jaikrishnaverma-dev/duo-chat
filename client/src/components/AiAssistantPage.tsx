@@ -341,8 +341,8 @@ export function AiAssistantPage({ ecoUser, onBack }: AiAssistantPageProps) {
                 handleSend();
               }
             }}
-            placeholder="Ask Duo AI, set a reminder, or call MCP Hub..."
-            className="flex-1 min-h-[44px] max-h-28 px-4 py-2.5 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm resize-none focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            placeholder="Ask Duo AI anything..."
+            className="flex-1 min-w-0 min-h-[44px] max-h-28 px-4 py-2.5 leading-5 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm resize-none overflow-y-auto focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
           <button
             type="submit"
