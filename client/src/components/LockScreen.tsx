@@ -13,6 +13,7 @@ interface LockScreenProps {
   roomName: string;
   memberName: string;
   onUnlocked: () => void;
+  onBack?: () => void;
 }
 
 export const LockScreen: React.FC<LockScreenProps> = ({
@@ -20,8 +21,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   roomName,
   memberName,
   onUnlocked,
+  onBack,
 }) => {
-  const [password, setPassword] = useState('');
+  const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [bioAvailable, setBioAvailable] = useState(false);
@@ -37,7 +39,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       if (ok) {
         onUnlocked();
       } else {
-        setError('Fingerprint / Face ID verification cancelled. Use room password.');
+        setError('Fingerprint / Face ID cancelled. Enter your Chat Lock PIN.');
       }
     } finally {
       setChecking(false);
@@ -54,21 +56,24 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     });
   }, []);
 
-  const handlePasswordUnlock = async (e: React.FormEvent) => {
+  const handlePinUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!password) return;
+    if (!/^\d{4,6}$/.test(pin)) {
+      setError('Enter your 4–6 digit PIN.');
+      return;
+    }
     setError(null);
     setChecking(true);
     try {
-      await api.verifyPassword(slug, password);
-      setPassword('');
+      await api.verifyPin(pin);
+      setPin('');
       if (bioAvailable && !hasBioCred) {
         setOfferBioSetup(true);
       } else {
         onUnlocked();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Incorrect password');
+      setError(err instanceof Error ? err.message : 'Incorrect PIN.');
     } finally {
       setChecking(false);
     }
@@ -94,7 +99,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Duo privacy lock"
+      aria-label="Chat Lock"
       className="fixed inset-0 z-50 bg-surface-light dark:bg-surface-dark flex items-center justify-center px-4 safe-top safe-bottom"
     >
       <div className="max-w-sm w-full bg-surface-lightCard dark:bg-surface-card rounded-3xl p-6 border border-stone-200/80 dark:border-white/10 shadow-xl text-center space-y-5">
@@ -107,7 +112,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
             {offerBioSetup
               ? 'Enable Fingerprint / Face ID for faster unlock next time?'
-              : 'Verify with fingerprint, Face ID, or room password to continue.'}
+              : 'Enter your personal Chat Lock PIN or use Fingerprint / Face ID.'}
           </p>
         </div>
 
@@ -154,33 +159,47 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </button>
             )}
 
-            <form onSubmit={handlePasswordUnlock} className="space-y-3 text-left">
+            <form onSubmit={handlePinUnlock} className="space-y-3 text-left">
               <input
                 type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter room password"
-                aria-label="Room password"
-                autoComplete="current-password"
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-base border border-transparent focus:border-accent focus:outline-none"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
+                maxLength={6}
+                autoFocus={!(hasBioCred && bioAvailable)}
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••"
+                aria-label="Chat Lock PIN"
+                className="w-full min-h-[48px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-center text-xl tracking-[0.5em] font-semibold border border-transparent focus:border-accent focus:outline-none"
               />
               {error && (
-                <p role="alert" className="text-xs text-red-500 px-1">
+                <p role="alert" className="text-xs text-red-500 px-1 text-center">
                   {error}
                 </p>
               )}
               <button
                 type="submit"
-                disabled={checking || !password}
+                disabled={checking || pin.length < 4}
                 className={`w-full min-h-[46px] rounded-2xl font-medium transition-colors ${
                   hasBioCred && bioAvailable
                     ? 'bg-stone-200 dark:bg-surface-elevated hover:bg-stone-300 dark:hover:bg-white/10'
                     : 'bg-accent hover:bg-accent-hover text-white'
                 } disabled:opacity-50`}
               >
-                {checking ? 'Checking...' : 'Unlock with password'}
+                {checking ? 'Checking...' : 'Unlock with PIN'}
               </button>
             </form>
+
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="text-xs font-medium text-stone-500 dark:text-stone-400 hover:underline pt-1"
+              >
+                Back to chats
+              </button>
+            )}
           </>
         )}
       </div>

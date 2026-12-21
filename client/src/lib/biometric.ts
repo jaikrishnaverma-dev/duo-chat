@@ -37,9 +37,8 @@ export async function isBiometricAvailable(): Promise<boolean> {
 }
 
 export function isAppLockEnabled(slug: string): boolean {
-  const val = localStorage.getItem(APP_LOCK_KEY(slug));
-  // Enabled by default so returning to the app requires unlock unless turned off in Settings
-  return val === null ? true : val === '1';
+  // No automatic device-level lock — locking is strictly opt-in per user via personal PIN.
+  return localStorage.getItem(APP_LOCK_KEY(slug)) === '1';
 }
 
 export function setAppLockEnabled(slug: string, enabled: boolean): void {

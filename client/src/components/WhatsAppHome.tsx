@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   EcoUser,
@@ -9,6 +9,7 @@ import {
 import { formatLastSeen } from '../lib/format';
 import { PendingSharePayload, formatSharedText } from '../lib/shareTarget';
 import { EcoAppsSwitcher } from './EcoAppsSwitcher';
+import { PinModal, PinModalMode } from './PinModal';
 import {
   CloseIcon,
   CopyIcon,
@@ -87,7 +88,26 @@ export function WhatsAppHome({
   const [search, setSearch] = useState('');
   const [menuRoom, setMenuRoom] = useState<MyRoomSummary | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [hasPin, setHasPin] = useState(false);
+  const [pinModal, setPinModal] = useState<null | {
+    mode: PinModalMode;
+    action: 'lock-after-setup' | 'unlock-room' | 'setup-only' | 'change-only';
+    slug?: string;
+    title?: string;
+  }>(null);
+  const [pinNotice, setPinNotice] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!ecoUser) {
+      setHasPin(false);
+      return;
+    }
+    api
+      .getPinStatus()
+      .then((res) => setHasPin(res.hasPin))
+      .catch(() => undefined);
+  }, [ecoUser]);
   const longPressTriggeredRef = useRef(false);
   const pressStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -183,17 +203,50 @@ export function WhatsAppHome({
 
   const handleUpdatePref = async (
     slug: string,
-    payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean }
+    payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean; pin?: string }
   ) => {
     setMenuRoom(null);
+    setPinNotice(null);
     try {
       // Ensure room cookie exists on this device before patching preferences
       await api.getRoom(slug);
       await api.updateRoomPreferences(slug, payload);
       onRefresh();
-    } catch {
-      // ignore
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'PIN_REQUIRED') {
+        setPinModal({ mode: 'setup', action: 'lock-after-setup', slug });
+        return;
+      }
+      setPinNotice(err instanceof Error ? err.message : 'Could not update chat setting.');
     }
+  };
+
+  const handleToggleLockFromMenu = (room: MyRoomSummary) => {
+    setMenuRoom(null);
+    setPinNotice(null);
+    if (!ecoUser) {
+      setPinNotice('Sign in with Spent App to lock chats with your personal PIN.');
+      return;
+    }
+    if (room.isLocked) {
+      if (hasPin) {
+        setPinModal({
+          mode: 'verify',
+          action: 'unlock-room',
+          slug: room.slug,
+          title: 'Unlock chat',
+        });
+      } else {
+        handleUpdatePref(room.slug, { lockMode: 'never' });
+      }
+      return;
+    }
+    if (!hasPin) {
+      setPinModal({ mode: 'setup', action: 'lock-after-setup', slug: room.slug });
+      return;
+    }
+    handleUpdatePref(room.slug, { lockMode: 'always' });
   };
 
   const copyShareUrl = async (url: string) => {
@@ -442,6 +495,20 @@ export function WhatsAppHome({
                         type="button"
                         onClick={() => {
                           setProfileOpen(false);
+                          setPinModal({
+                            mode: hasPin ? 'change' : 'setup',
+                            action: hasPin ? 'change-only' : 'setup-only',
+                          });
+                        }}
+                        className="w-full min-h-[36px] rounded-xl bg-accent/15 text-accent text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <LockIcon className="w-3.5 h-3.5" />
+                        <span>{hasPin ? 'Change Chat Lock PIN' : 'Set up Chat Lock PIN'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
                           onEcoLogout();
                         }}
                         className="w-full min-h-[36px] rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-semibold"
@@ -508,6 +575,15 @@ export function WhatsAppHome({
       {/* Scrollable Chat List */}
       <main className="flex-1 overflow-y-auto px-2 sm:px-4 py-3 pb-24">
         <div className="max-w-2xl mx-auto space-y-2.5">
+          {pinNotice && (
+            <div className="mx-1 flex items-start justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded-2xl px-3.5 py-2.5">
+              <span>{pinNotice}</span>
+              <button type="button" onClick={() => setPinNotice(null)} className="shrink-0">
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {authError && (
             <div className="mx-1 flex items-start justify-between gap-2 text-xs text-red-600 dark:text-red-400 bg-red-500/10 rounded-2xl px-3.5 py-2.5">
               <span>{authError}</span>
@@ -878,22 +954,10 @@ export function WhatsAppHome({
 
               <button
                 type="button"
-                onClick={() =>
-                  handleUpdatePref(menuRoom.slug, {
-                    lockMode: menuRoom.isLocked ? 'never' : 'always',
-                  })
-                }
+                onClick={() => handleToggleLockFromMenu(menuRoom)}
                 className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
               >
                 {menuRoom.isLocked ? 'Unlock chat (for me)' : 'Lock chat (for me)'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleUpdatePref(menuRoom.slug, { lockMode: 'auto' })}
-                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400"
-              >
-                Reset lock to Auto
               </button>
 
               {menuRoom.pendingInviteUrl && (
@@ -931,6 +995,35 @@ export function WhatsAppHome({
           </div>
         );
       })()}
+
+      {pinModal && (
+        <PinModal
+          mode={pinModal.mode}
+          title={pinModal.title}
+          onClose={() => setPinModal(null)}
+          onSuccess={async (verifiedPin) => {
+            const target = pinModal;
+            setPinModal(null);
+            if (target.action === 'setup-only') {
+              setHasPin(true);
+              setPinNotice('Chat Lock PIN created! Long-press any chat to lock it for you.');
+              return;
+            }
+            if (target.action === 'change-only') {
+              setPinNotice('Chat Lock PIN updated.');
+              return;
+            }
+            if (target.action === 'lock-after-setup' && target.slug) {
+              setHasPin(true);
+              await handleUpdatePref(target.slug, { lockMode: 'always' });
+              return;
+            }
+            if (target.action === 'unlock-room' && target.slug) {
+              await handleUpdatePref(target.slug, { lockMode: 'never', pin: verifiedPin });
+            }
+          }}
+        />
+      )}
 
       {/* Save Contact Name Modal (WhatsApp-style email -> name) */}
       {saveContactTarget && (

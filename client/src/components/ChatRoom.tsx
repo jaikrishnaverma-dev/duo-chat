@@ -16,7 +16,6 @@ import {
   saveDraft,
 } from '../lib/offlineQueue';
 import { ChatMessage, MemberSummary, ReactionItem, UploadMediaPayload } from '../lib/types';
-import { isAppLockEnabled } from '../lib/biometric';
 import {
   isPushSupported,
   sendUnfocusBeacon,
@@ -134,8 +133,9 @@ export function ChatRoom({
       localStorage.getItem('duo_notif_dismissed') !== '1'
   );
   const [copiedLink, setCopiedLink] = useState(false);
+  const [roomIsLocked, setRoomIsLocked] = useState<boolean>(() => Boolean(initialInfo.room.isLocked));
   const [locked, setLocked] = useState<boolean>(() => {
-    if (!isAppLockEnabled(slug)) return false;
+    if (!initialInfo.room.isLocked) return false;
     return sessionStorage.getItem(`duo_unlocked_${slug}`) !== '1';
   });
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
@@ -298,10 +298,10 @@ export function ChatRoom({
     return () => window.clearTimeout(timer);
   }, [locked]);
 
-  // Lock screen when user leaves the app and comes back
+  // Lock screen when user leaves the app and comes back (only if THIS user locked this chat)
   useEffect(() => {
     const onVisChange = () => {
-      if (!isAppLockEnabled(slug)) return;
+      if (!roomIsLocked) return;
       if (document.visibilityState === 'hidden') {
         if (!suppressNextLockRef.current) {
           leftAtRef.current = Date.now();
@@ -332,7 +332,7 @@ export function ChatRoom({
       document.removeEventListener('visibilitychange', onVisChange);
       window.removeEventListener('focus', onWinFocus);
     };
-  }, [slug]);
+  }, [slug, roomIsLocked]);
 
   // Load initial history + offline queue
   useEffect(() => {
@@ -1871,10 +1871,18 @@ export function ChatRoom({
             members.length > 2 ||
             roomMaxMembers > 2
           }
-          lockMode={initialInfo.room.lockMode}
-          passwordEnabled={initialInfo.room.passwordEnabled ?? true}
+          lockMode={roomIsLocked ? 'always' : 'never'}
+          isLocked={roomIsLocked}
+          passwordEnabled={initialInfo.room.passwordEnabled ?? false}
           allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
+          onLockChanged={(nextLocked) => {
+            setRoomIsLocked(nextLocked);
+            if (!nextLocked) {
+              sessionStorage.setItem(`duo_unlocked_${slug}`, '1');
+              setLocked(false);
+            }
+          }}
           onMembersChanged={(nextMembers) => setMembers(nextMembers)}
           onOpenDirectChat={(directSlug) => {
             window.history.pushState({}, '', `/r/${directSlug}`);
@@ -1917,6 +1925,7 @@ export function ChatRoom({
             sessionStorage.setItem(`duo_unlocked_${slug}`, '1');
             setLocked(false);
           }}
+          onBack={onGoHome}
         />
       )}
     </div>

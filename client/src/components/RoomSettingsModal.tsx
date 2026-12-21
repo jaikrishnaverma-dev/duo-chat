@@ -9,12 +9,11 @@ import {
 } from '../lib/push';
 import {
   getBiometricCredentialId,
-  isAppLockEnabled,
   isBiometricAvailable,
   registerBiometric,
   removeBiometricCredential,
-  setAppLockEnabled,
 } from '../lib/biometric';
+import { PinModal, PinModalMode } from './PinModal';
 import { soundEngine } from '../lib/sound';
 import {
   BellIcon,
@@ -40,10 +39,12 @@ interface RoomSettingsModalProps {
   allowExtraMembers?: boolean;
   passwordEnabled?: boolean;
   lockMode?: 'auto' | 'always' | 'never';
+  isLocked?: boolean;
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
+  onLockChanged?: (locked: boolean) => void;
   onPushSubscribed?: () => void;
   onMembersChanged?: (members: MemberSummary[]) => void;
   onOpenDirectChat?: (slug: string) => void;
@@ -66,12 +67,14 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   members: initialMembers = [],
   maxMembers = 2,
   allowExtraMembers = false,
-  passwordEnabled: initialPasswordEnabled = true,
-  lockMode: initialLockMode = 'auto',
+  passwordEnabled: initialPasswordEnabled = false,
+  lockMode: initialLockMode = 'never',
+  isLocked: initialIsLocked,
   highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
+  onLockChanged,
   onPushSubscribed,
   onMembersChanged,
   onOpenDirectChat,
@@ -82,7 +85,16 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
     setMembers(initialMembers);
   }, [initialMembers]);
 
-  const [lockMode, setLockMode] = useState<'auto' | 'always' | 'never'>(initialLockMode);
+  const [isLocked, setIsLocked] = useState<boolean>(() =>
+    initialIsLocked !== undefined ? initialIsLocked : initialLockMode === 'always'
+  );
+  const [hasPin, setHasPin] = useState<boolean>(false);
+  const [pinSignedIn, setPinSignedIn] = useState<boolean>(true);
+  const [pinModal, setPinModal] = useState<null | {
+    mode: PinModalMode;
+    action: 'lock-after-setup' | 'unlock-chat' | 'change-only' | 'setup-only';
+  }>(null);
+  const [lockMsg, setLockMsg] = useState<string | null>(null);
   const [prefBusy, setPrefBusy] = useState(false);
 
   // Member actions sheet (tap opens 1-to-1 chat; long-press / ⋮ opens options)
@@ -242,7 +254,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   );
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
-  const [appLock, setAppLock] = useState(() => isAppLockEnabled(slug));
   const [bioAvailable, setBioAvailable] = useState(false);
   const [bioEnabled, setBioEnabled] = useState(() => Boolean(getBiometricCredentialId(slug)));
   const [bioStatus, setBioStatus] = useState<string | null>(null);
@@ -254,6 +265,13 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
       .catch(() => undefined);
     isBiometricAvailable()
       .then(setBioAvailable)
+      .catch(() => undefined);
+    api
+      .getPinStatus()
+      .then((res) => {
+        setHasPin(res.hasPin);
+        setPinSignedIn(res.signedIn);
+      })
       .catch(() => undefined);
   }, []);
 
@@ -319,10 +337,52 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
     }
   };
 
-  const toggleAppLock = () => {
-    const next = !appLock;
-    setAppLock(next);
-    setAppLockEnabled(slug, next);
+  const applyLockChat = async () => {
+    setPrefBusy(true);
+    setLockMsg(null);
+    try {
+      await api.updateRoomPreferences(slug, { lockMode: 'always' });
+      setIsLocked(true);
+      onLockChanged?.(true);
+      setLockMsg('Chat locked with your personal PIN.');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'PIN_REQUIRED') {
+        setPinModal({ mode: 'setup', action: 'lock-after-setup' });
+      } else {
+        setLockMsg(err instanceof Error ? err.message : 'Could not lock chat.');
+      }
+    } finally {
+      setPrefBusy(false);
+    }
+  };
+
+  const toggleChatLock = async () => {
+    setLockMsg(null);
+    if (!pinSignedIn) {
+      setLockMsg('Sign in with Spent App to use personal PIN chat lock.');
+      return;
+    }
+    if (isLocked) {
+      if (hasPin) {
+        setPinModal({ mode: 'verify', action: 'unlock-chat' });
+      } else {
+        setPrefBusy(true);
+        try {
+          await api.updateRoomPreferences(slug, { lockMode: 'never' });
+          setIsLocked(false);
+          onLockChanged?.(false);
+        } finally {
+          setPrefBusy(false);
+        }
+      }
+      return;
+    }
+    if (!hasPin) {
+      setPinModal({ mode: 'setup', action: 'lock-after-setup' });
+      return;
+    }
+    await applyLockChat();
   };
 
   const toggleBiometric = async () => {
@@ -498,28 +558,33 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Privacy Lock */}
+        {/* Personal PIN Chat Lock (individual per user, never affects others) */}
         <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <LockIcon className="w-5 h-5 text-accent shrink-0" />
               <div>
-                <div className="text-sm font-medium">App privacy lock</div>
+                <div className="text-sm font-medium">Lock this chat (only for you)</div>
                 <div className="text-xs text-stone-500 dark:text-stone-400">
-                  Ask fingerprint or password on return
+                  {isLocked
+                    ? 'Protected with your personal PIN'
+                    : 'Not locked — use your personal PIN to lock it'}
                 </div>
               </div>
             </div>
             <input
               type="checkbox"
-              aria-label="Enable app privacy lock"
-              checked={appLock}
-              onChange={toggleAppLock}
+              disabled={prefBusy}
+              aria-label="Lock this chat with my PIN"
+              checked={isLocked}
+              onChange={toggleChatLock}
               className="w-4 h-4 accent-[#7C3AED]"
             />
           </div>
 
-          {appLock && bioAvailable && (
+          {lockMsg && <p className="text-xs text-stone-600 dark:text-stone-300">{lockMsg}</p>}
+
+          {isLocked && bioAvailable && (
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-stone-200/70 dark:border-white/10">
               <span className="text-xs text-stone-700 dark:text-stone-300">
                 Fingerprint / Face ID unlock
@@ -540,7 +605,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
 
           {bioStatus && <p className="text-xs text-stone-600 dark:text-stone-300">{bioStatus}</p>}
 
-          {appLock && (
+          {isLocked && (
             <button
               type="button"
               onClick={() => {
@@ -549,48 +614,24 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               }}
               className="w-full min-h-[36px] px-3 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 text-xs font-medium"
             >
-              Lock room now
+              Lock chat now
             </button>
           )}
 
-          {/* Smart Auto Lock Mode (personal to your account) */}
-          <div className="pt-2 border-t border-stone-200/70 dark:border-white/10 space-y-1.5">
-            <div className="text-xs font-medium text-stone-700 dark:text-stone-300">
-              Chat list lock rule (only for you)
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {([
-                { id: 'auto', label: 'Auto' },
-                { id: 'always', label: 'Always lock' },
-                { id: 'never', label: 'Unlocked' },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={prefBusy}
-                  onClick={async () => {
-                    setPrefBusy(true);
-                    try {
-                      const res = await api.updateRoomPreferences(slug, { lockMode: opt.id });
-                      setLockMode(res.lockMode);
-                    } finally {
-                      setPrefBusy(false);
-                    }
-                  }}
-                  className={`min-h-[34px] rounded-xl text-[11px] font-semibold transition-colors ${
-                    lockMode === opt.id
-                      ? 'bg-accent text-white'
-                      : 'bg-black/5 dark:bg-white/10 text-stone-700 dark:text-stone-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-stone-500 dark:text-stone-400">
-              Auto locks 1-to-1 private chats and leaves groups unlocked.
-            </p>
-          </div>
+          {pinSignedIn && (
+            <button
+              type="button"
+              onClick={() =>
+                setPinModal({
+                  mode: hasPin ? 'change' : 'setup',
+                  action: hasPin ? 'change-only' : 'setup-only',
+                })
+              }
+              className="w-full min-h-[34px] px-3 rounded-xl border border-stone-300/70 dark:border-white/15 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-black/5 dark:hover:bg-white/5"
+            >
+              {hasPin ? 'Change Chat Lock PIN' : 'Create Chat Lock PIN'}
+            </button>
+          )}
         </div>
 
         {/* Room members & invite capacity */}
@@ -913,6 +954,44 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {pinModal && (
+        <PinModal
+          mode={pinModal.mode}
+          onClose={() => setPinModal(null)}
+          onSuccess={async (verifiedPin) => {
+            const action = pinModal.action;
+            setPinModal(null);
+            if (action === 'setup-only') {
+              setHasPin(true);
+              setLockMsg('Chat Lock PIN created! Toggle the switch to lock this chat.');
+              return;
+            }
+            if (action === 'change-only') {
+              setLockMsg('Chat Lock PIN updated.');
+              return;
+            }
+            if (action === 'lock-after-setup') {
+              setHasPin(true);
+              await applyLockChat();
+              return;
+            }
+            if (action === 'unlock-chat') {
+              setPrefBusy(true);
+              try {
+                await api.updateRoomPreferences(slug, { lockMode: 'never', pin: verifiedPin });
+                setIsLocked(false);
+                onLockChanged?.(false);
+                setLockMsg('Chat unlocked for you.');
+              } catch (err) {
+                setLockMsg(err instanceof Error ? err.message : 'Could not unlock chat.');
+              } finally {
+                setPrefBusy(false);
+              }
+            }
+          }}
+        />
       )}
     </div>
   );

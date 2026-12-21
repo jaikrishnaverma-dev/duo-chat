@@ -170,8 +170,10 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
       status?: number;
+      code?: string;
     };
     err.status = res.status;
+    if (typeof data.code === 'string') err.code = data.code;
     throw err;
   }
   return data as T;
@@ -360,9 +362,30 @@ export const api = {
       body: JSON.stringify(payload || {}),
     }),
 
+  getPinStatus: () =>
+    apiFetch<{ hasPin: boolean; signedIn: boolean }>('/api/pin/status'),
+
+  setupPin: (pin: string) =>
+    apiFetch<{ ok: boolean; hasPin: boolean }>('/api/pin/setup', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    }),
+
+  changePin: (currentPin: string, newPin: string) =>
+    apiFetch<{ ok: boolean }>('/api/pin/change', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPin, newPin }),
+    }),
+
+  verifyPin: (pin: string) =>
+    apiFetch<{ ok: boolean }>('/api/pin/verify', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    }),
+
   updateRoomPreferences: (
     slug: string,
-    payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean }
+    payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean; pin?: string }
   ) =>
     apiFetch<{
       ok: boolean;

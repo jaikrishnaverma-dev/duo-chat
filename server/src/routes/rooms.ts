@@ -38,11 +38,9 @@ function computeIsGroup(roomType: string, maxMembers: number, memberCount: numbe
   return maxMembers > DEFAULT_MAX_MEMBERS || memberCount > DEFAULT_MAX_MEMBERS;
 }
 
-function computeIsLocked(lockMode: LockMode, isGroup: boolean): boolean {
-  if (lockMode === 'always') return true;
-  if (lockMode === 'never') return false;
-  // Smart auto default: 1-to-1 private chats locked by default; groups unlocked by default
-  return !isGroup;
+function computeIsLocked(lockMode: LockMode): boolean {
+  // Strictly user-based lock: a chat is only locked if THIS user explicitly locked it with their personal PIN.
+  return lockMode === 'always';
 }
 
 function summarizeLastMessage(row: RowDataPacket | undefined): {
@@ -117,6 +115,7 @@ const preferencesSchema = z.object({
   lockMode: z.enum(['auto', 'always', 'never']).optional(),
   isPinned: z.boolean().optional(),
   isMuted: z.boolean().optional(),
+  pin: z.string().trim().optional(),
 });
 
 const roomSettingsSchema = z.object({
@@ -292,10 +291,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         );
         const lockMode = (prefRows[0]?.lock_mode
           ? String(prefRows[0].lock_mode)
-          : 'auto') as LockMode;
+          : 'never') as LockMode;
         const isPinned = Boolean(prefRows[0]?.is_pinned);
         const isMuted = Boolean(prefRows[0]?.is_muted);
-        const isLocked = computeIsLocked(lockMode, isGroup);
+        const isLocked = computeIsLocked(lockMode);
 
         const [unreadRows] = await pool.query<RowDataPacket[]>(
           `SELECT COUNT(*) AS cnt
@@ -904,10 +903,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
       [verified.roomId, verified.memberId]
     );
-    const lockMode = (prefRows[0]?.lock_mode ? String(prefRows[0].lock_mode) : 'auto') as LockMode;
+    const lockMode = (prefRows[0]?.lock_mode ? String(prefRows[0].lock_mode) : 'never') as LockMode;
     const isPinned = Boolean(prefRows[0]?.is_pinned);
     const isMuted = Boolean(prefRows[0]?.is_muted);
-    const isLocked = computeIsLocked(lockMode, isGroup);
+    const isLocked = computeIsLocked(lockMode);
 
     let partnerEmail: string | null = null;
     let savedContactName: string | null = null;
@@ -1626,7 +1625,61 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         return;
       }
       const ecoUser = extractEcoUserFromCookies(req.cookies);
-      const { lockMode, isPinned, isMuted } = parsed.data;
+      const { lockMode, isPinned, isMuted, pin } = parsed.data;
+
+      if (lockMode !== undefined) {
+        const normalizedTarget: LockMode = lockMode === 'always' ? 'always' : 'never';
+
+        if (normalizedTarget === 'always') {
+          if (!ecoUser) {
+            res
+              .status(401)
+              .json({ error: 'Please sign in with Spent App to lock chats with a PIN.' });
+            return;
+          }
+          const [pinRows] = await pool.query<RowDataPacket[]>(
+            'SELECT id FROM user_lock_pins WHERE owner_email = ? LIMIT 1',
+            [ecoUser.email]
+          );
+          if (pinRows.length === 0) {
+            res.status(409).json({
+              error: 'Create a Chat Lock PIN first.',
+              code: 'PIN_REQUIRED',
+            });
+            return;
+          }
+        } else {
+          // Unlocking: if currently locked for this user and they have a PIN, verify it
+          const [currPref] = await pool.query<RowDataPacket[]>(
+            'SELECT lock_mode FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
+            [auth.roomId, auth.memberId]
+          );
+          const wasLocked = String(currPref[0]?.lock_mode || 'never') === 'always';
+          if (wasLocked && ecoUser) {
+            const [pinRows] = await pool.query<RowDataPacket[]>(
+              'SELECT pin_hash FROM user_lock_pins WHERE owner_email = ? LIMIT 1',
+              [ecoUser.email]
+            );
+            if (pinRows.length > 0) {
+              if (!pin || !/^\d{4,6}$/.test(pin)) {
+                res.status(401).json({
+                  error: 'Enter your Chat Lock PIN to unlock this chat.',
+                  code: 'PIN_VERIFY_REQUIRED',
+                });
+                return;
+              }
+              const okPin = await argon2.verify(String(pinRows[0].pin_hash), pin);
+              if (!okPin) {
+                res.status(401).json({ error: 'Incorrect PIN.' });
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      const nextLockMode: LockMode | null =
+        lockMode === undefined ? null : lockMode === 'always' ? 'always' : 'never';
 
       await pool.query(
         `INSERT INTO member_preferences (room_id, member_id, owner_email, lock_mode, is_pinned, is_muted)
@@ -1640,10 +1693,10 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           auth.roomId,
           auth.memberId,
           ecoUser?.email ?? null,
-          lockMode ?? 'auto',
+          nextLockMode ?? 'never',
           isPinned ? 1 : 0,
           isMuted ? 1 : 0,
-          lockMode ?? null,
+          nextLockMode,
           isPinned !== undefined ? (isPinned ? 1 : 0) : null,
           isMuted !== undefined ? (isMuted ? 1 : 0) : null,
         ]
@@ -1653,22 +1706,12 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
         [auth.roomId, auth.memberId]
       );
-      const [roomRows] = await pool.query<RowDataPacket[]>(
-        `SELECT r.room_type, r.max_members, (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS cnt
-         FROM rooms r WHERE r.id = ? LIMIT 1`,
-        [auth.roomId]
-      );
-      const isGroup = computeIsGroup(
-        String(roomRows[0]?.room_type || 'flexible'),
-        Number(roomRows[0]?.max_members || 2),
-        Number(roomRows[0]?.cnt || 1)
-      );
-      const finalLockMode = (rows[0]?.lock_mode ? String(rows[0].lock_mode) : 'auto') as LockMode;
+      const finalLockMode = (rows[0]?.lock_mode ? String(rows[0].lock_mode) : 'never') as LockMode;
 
       res.json({
         ok: true,
         lockMode: finalLockMode,
-        isLocked: computeIsLocked(finalLockMode, isGroup),
+        isLocked: computeIsLocked(finalLockMode),
         isPinned: Boolean(rows[0]?.is_pinned),
         isMuted: Boolean(rows[0]?.is_muted),
       });
