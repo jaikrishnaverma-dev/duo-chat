@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import { RowDataPacket } from 'mysql2/promise';
 import { config } from '../config/env.js';
+import { pool, withTransaction } from '../db/pool.js';
 import {
   clearEcoUserCookie,
   extractEcoUserFromCookies,
@@ -105,10 +107,16 @@ function verifyEcoTx(token: string | undefined): EcoTxPayload | null {
   }
 }
 
+function setNoStore(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+}
+
 export function createAuthRouter(): Router {
   const router = Router();
 
   router.get('/me', (req: Request, res: Response) => {
+    setNoStore(res);
     const user = extractEcoUserFromCookies(req.cookies);
     res.json({
       authenticated: Boolean(user),
@@ -140,50 +148,68 @@ export function createAuthRouter(): Router {
     res.json({ success: true, apps: cachedEcoApps?.apps || DEFAULT_LAUNCHER_APPS });
   });
 
-  router.get('/eco/start', (req: Request, res: Response) => {
-    const state = crypto.randomBytes(24).toString('hex');
-    const { verifier, challenge } = createPkcePair();
-    const returnTo = sanitizeReturnTo(req.query.returnTo);
-    const mode = req.query.mode === 'signup' ? 'signup' : '';
-    const prompt =
-      req.query.prompt === 'none' || req.query.prompt === 'login' ? req.query.prompt : '';
+  router.get(
+    '/eco/start',
+    asyncHandler(async (req: Request, res: Response) => {
+      setNoStore(res);
+      const state = crypto.randomBytes(24).toString('hex');
+      const { verifier, challenge } = createPkcePair();
+      const returnTo = sanitizeReturnTo(req.query.returnTo);
+      const mode = req.query.mode === 'signup' ? 'signup' : '';
+      const prompt =
+        req.query.prompt === 'none' || req.query.prompt === 'login' ? req.query.prompt : '';
 
-    const txToken = signEcoTx({
-      type: 'eco_tx',
-      state,
-      verifier,
-      returnTo,
-    });
+      // Store tx server-side so mobile PWAs / WebViews / Custom Tabs never lose state
+      // when bouncing across origins (Duo PWA -> Spent App PWA -> Duo)
+      await pool
+        .query('DELETE FROM eco_auth_tx WHERE expires_at < (NOW(3) - INTERVAL 1 HOUR)')
+        .catch(() => undefined);
 
-    res.cookie(ECO_TX_COOKIE, txToken, {
-      httpOnly: true,
-      secure: config.cookieSecure,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 10 * 60 * 1000,
-    });
+      await pool.query(
+        `INSERT INTO eco_auth_tx (state, verifier, return_to, expires_at)
+         VALUES (?, ?, ?, DATE_ADD(NOW(3), INTERVAL 10 MINUTE))`,
+        [state, verifier, returnTo]
+      );
 
-    const loginUrl = new URL(`${config.SPENT_FRONTEND_URL.replace(/\/$/, '')}/eco-login`);
-    loginUrl.searchParams.set('app', config.ECO_APP_KEY);
-    loginUrl.searchParams.set('redirect_uri', config.ecoRedirectUri);
-    loginUrl.searchParams.set('state', state);
-    loginUrl.searchParams.set('code_challenge', challenge);
-    loginUrl.searchParams.set('code_challenge_method', 'S256');
-    if (mode) {
-      loginUrl.searchParams.set('mode', mode);
-    }
-    if (prompt) {
-      loginUrl.searchParams.set('prompt', prompt);
-    }
+      // Also set cookie for classic same-browser flow (non-fatal if dropped on PWA switch)
+      const txToken = signEcoTx({
+        type: 'eco_tx',
+        state,
+        verifier,
+        returnTo,
+      });
 
-    res.redirect(loginUrl.toString());
-  });
+      res.cookie(ECO_TX_COOKIE, txToken, {
+        httpOnly: true,
+        secure: config.cookieSecure,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 10 * 60 * 1000,
+      });
+
+      const loginUrl = new URL(`${config.SPENT_FRONTEND_URL.replace(/\/$/, '')}/eco-login`);
+      loginUrl.searchParams.set('app', config.ECO_APP_KEY);
+      loginUrl.searchParams.set('redirect_uri', config.ecoRedirectUri);
+      loginUrl.searchParams.set('state', state);
+      loginUrl.searchParams.set('code_challenge', challenge);
+      loginUrl.searchParams.set('code_challenge_method', 'S256');
+      if (mode) {
+        loginUrl.searchParams.set('mode', mode);
+      }
+      if (prompt) {
+        loginUrl.searchParams.set('prompt', prompt);
+      }
+
+      res.redirect(loginUrl.toString());
+    })
+  );
 
   router.get(
     '/eco/callback',
     asyncHandler(async (req: Request, res: Response) => {
+      setNoStore(res);
       const cookies = (req.cookies || {}) as Record<string, string | undefined>;
-      const tx = verifyEcoTx(cookies[ECO_TX_COOKIE]);
+      const cookieTx = verifyEcoTx(cookies[ECO_TX_COOKIE]);
 
       res.clearCookie(ECO_TX_COOKIE, {
         httpOnly: true,
@@ -192,9 +218,12 @@ export function createAuthRouter(): Router {
         path: '/',
       });
 
-      const fallbackReturn = tx?.returnTo || '/';
+      const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+      const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+      const oauthError = typeof req.query.error === 'string' ? req.query.error.trim() : '';
 
-      const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+      const fallbackReturn = cookieTx?.returnTo || '/';
+
       if (oauthError) {
         const message =
           oauthError === 'access_denied'
@@ -204,21 +233,90 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      const code = typeof req.query.code === 'string' ? req.query.code : '';
-      const state = typeof req.query.state === 'string' ? req.query.state : '';
+      if (!code || !state) {
+        console.warn('[eco-login] callback missing code or state', {
+          hasCode: Boolean(code),
+          hasState: Boolean(state),
+        });
+        res.redirect(
+          appendQuery(fallbackReturn, 'authError', 'Sign in response was incomplete. Please try again.')
+        );
+        return;
+      }
 
-      if (!tx || !code || !state || state !== tx.state) {
+      // 1. Primary lookup: server-side eco_auth_tx keyed by cryptographic state
+      //    Works seamlessly across Android/iOS PWAs, WebViews, Custom Tabs, and browsers
+      let resolvedTx: { verifier: string; returnTo: string } | null = null;
+      let alreadyUsed = false;
+
+      const dbResult = await withTransaction(async (conn) => {
+        const [rows] = await conn.query<RowDataPacket[]>(
+          `SELECT state, verifier, return_to, used_at, (expires_at < NOW(3)) AS is_expired
+           FROM eco_auth_tx
+           WHERE state = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [state]
+        );
+        if (rows.length === 0) {
+          return { status: 'missing' as const };
+        }
+        const row = rows[0];
+        if (row.used_at) {
+          return { status: 'used' as const, returnTo: sanitizeReturnTo(row.return_to) };
+        }
+        if (Number(row.is_expired) === 1) {
+          return { status: 'expired' as const, returnTo: sanitizeReturnTo(row.return_to) };
+        }
+        await conn.query('UPDATE eco_auth_tx SET used_at = NOW(3) WHERE state = ?', [state]);
+        return {
+          status: 'ok' as const,
+          verifier: String(row.verifier),
+          returnTo: sanitizeReturnTo(row.return_to),
+        };
+      });
+
+      if (dbResult.status === 'ok') {
+        resolvedTx = { verifier: dbResult.verifier, returnTo: dbResult.returnTo };
+      } else if (dbResult.status === 'used') {
+        alreadyUsed = true;
+        // Gracefully handle duplicate callback prefetch / double-tap when already authenticated
+        const existingUser = extractEcoUserFromCookies(req.cookies);
+        if (existingUser) {
+          res.redirect(dbResult.returnTo);
+          return;
+        }
+        console.warn('[eco-login] callback state already used');
+        res.redirect(
+          appendQuery(dbResult.returnTo, 'authError', 'This sign-in link was already used. Please try again.')
+        );
+        return;
+      } else if (dbResult.status === 'expired') {
+        console.warn('[eco-login] callback state expired');
+        res.redirect(
+          appendQuery(dbResult.returnTo, 'authError', 'Sign in session expired. Please try again.')
+        );
+        return;
+      } else if (cookieTx && cookieTx.state === state) {
+        // Fallback for any in-flight cookie-only transaction
+        resolvedTx = { verifier: cookieTx.verifier, returnTo: cookieTx.returnTo };
+      }
+
+      if (!resolvedTx && !alreadyUsed) {
+        console.warn('[eco-login] callback state not found', { hasCookieTx: Boolean(cookieTx) });
         res.redirect(
           appendQuery(fallbackReturn, 'authError', 'Sign in session expired. Please try again.')
         );
         return;
       }
 
+      if (!resolvedTx) return;
+
       const exchangeBody: Record<string, string> = {
         app: config.ECO_APP_KEY,
         code,
         redirect_uri: config.ecoRedirectUri,
-        code_verifier: tx.verifier,
+        code_verifier: resolvedTx.verifier,
       };
       if (config.ECO_CLIENT_SECRET) {
         exchangeBody.client_secret = config.ECO_CLIENT_SECRET;
@@ -249,7 +347,7 @@ export function createAuthRouter(): Router {
         console.error('[eco-login] exchange request failed:', err);
         res.redirect(
           appendQuery(
-            tx.returnTo,
+            resolvedTx.returnTo,
             'authError',
             'Could not reach Spent App login server. Please try again.'
           )
@@ -261,9 +359,10 @@ export function createAuthRouter(): Router {
       const email = typeof data?.user?.email === 'string' ? normalizeEmail(data.user.email) : '';
 
       if (!data?.success || !Number.isFinite(userId) || userId <= 0 || !email) {
+        console.warn('[eco-login] exchange rejected', { message: data?.message });
         res.redirect(
           appendQuery(
-            tx.returnTo,
+            resolvedTx.returnTo,
             'authError',
             data?.message || 'Unable to verify your Spent App account.'
           )
@@ -282,11 +381,12 @@ export function createAuthRouter(): Router {
         name: fullName.slice(0, 40),
       });
 
-      res.redirect(tx.returnTo);
+      res.redirect(resolvedTx.returnTo);
     })
   );
 
   router.post('/logout', (_req: Request, res: Response) => {
+    setNoStore(res);
     clearEcoUserCookie(res);
     res.clearCookie(ECO_TX_COOKIE, {
       httpOnly: true,

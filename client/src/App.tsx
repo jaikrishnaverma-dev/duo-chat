@@ -129,6 +129,22 @@ export function App() {
     refreshMyRooms();
   }, [refreshMyRooms, slug]);
 
+  // Refresh auth & room list when returning to the Duo PWA from another app/browser
+  useEffect(() => {
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        refreshAuth();
+        refreshMyRooms();
+      }
+    };
+    window.addEventListener('pageshow', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      window.removeEventListener('pageshow', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [refreshAuth, refreshMyRooms]);
+
   // Keep push subscription active across every room this device belongs to
   useEffect(() => {
     if (!isPushSupported() || Notification.permission !== 'granted' || myRooms.length === 0) return;
