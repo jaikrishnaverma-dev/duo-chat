@@ -236,67 +236,85 @@ export async function callOpenRouter(params: {
     model: config.OPENROUTER_MODEL || 'openrouter/free',
     messages: params.messages,
     temperature: params.temperature ?? 0.4,
+    max_tokens: Math.max(params.maxTokens ?? 900, 900),
+    reasoning: { effort: 'minimal' },
   };
-  if (params.maxTokens) body.max_tokens = params.maxTokens;
   if (params.tools && params.tools.length > 0) {
     body.tools = params.tools;
     body.tool_choice = 'auto';
   }
 
-  try {
-    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
-        'HTTP-Referer': 'https://duo.apptiva.in',
-        'X-Title': 'Duo AI Assistant',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(35_000),
-    });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
+          'HTTP-Referer': 'https://duo.apptiva.in',
+          'X-Title': 'Duo AI Assistant',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(35_000),
+      });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      if (res.status === 429) {
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (res.status === 429) {
+          return {
+            ok: false,
+            model: config.OPENROUTER_MODEL,
+            error: 'AI free quota is temporarily busy. Please try again in a few seconds.',
+          };
+        }
         return {
           ok: false,
           model: config.OPENROUTER_MODEL,
-          error: 'AI free quota is temporarily busy. Please try again in a few seconds.',
+          error: `AI request failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`,
         };
       }
+
+      const data = (await res.json()) as {
+        model?: string;
+        choices?: Array<{ message?: OpenRouterMessage }>;
+      };
+      const msg = data.choices?.[0]?.message;
+      const hasContent = typeof msg?.content === 'string' && msg.content.trim().length > 0;
+      const hasTools = Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0;
+
+      // Some openrouter/free reasoning models exhaust tokens before emitting content; retry once
+      if ((!msg || (!hasContent && !hasTools)) && attempt === 0) {
+        continue;
+      }
+
+      if (!msg || (!hasContent && !hasTools)) {
+        return {
+          ok: false,
+          model: data.model || config.OPENROUTER_MODEL,
+          error: 'AI returned an empty response. Please try again.',
+        };
+      }
+
+      return {
+        ok: true,
+        model: data.model || config.OPENROUTER_MODEL,
+        message: msg,
+      };
+    } catch (err) {
+      if (attempt === 0) continue;
       return {
         ok: false,
         model: config.OPENROUTER_MODEL,
-        error: `AI request failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+        error: err instanceof Error ? err.message : 'Unable to reach AI provider.',
       };
     }
-
-    const data = (await res.json()) as {
-      model?: string;
-      choices?: Array<{ message?: OpenRouterMessage }>;
-    };
-    const msg = data.choices?.[0]?.message;
-    if (!msg) {
-      return {
-        ok: false,
-        model: data.model || config.OPENROUTER_MODEL,
-        error: 'AI returned an empty response. Please try again.',
-      };
-    }
-
-    return {
-      ok: true,
-      model: data.model || config.OPENROUTER_MODEL,
-      message: msg,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      model: config.OPENROUTER_MODEL,
-      error: err instanceof Error ? err.message : 'Unable to reach AI provider.',
-    };
   }
+
+  return {
+    ok: false,
+    model: config.OPENROUTER_MODEL,
+    error: 'AI returned an empty response. Please try again.',
+  };
 }
 
 export interface McpWorkflow {
