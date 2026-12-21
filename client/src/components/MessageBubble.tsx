@@ -31,7 +31,7 @@ interface MessageBubbleProps {
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
-  isOwn,
+  isOwn: isOwnProp,
   myId,
   partnerName,
   myName,
@@ -60,6 +60,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const isAiReply = message.clientId.startsWith('ai-') && message.type === 'text';
+  // AI replies always appear on the left (other side), never on the user's side
+  const isOwn = isOwnProp && !isAiReply;
   const emojiOnly = !isAiReply && !message.deletedAt && message.type === 'text' && isEmojiOnly(message.body);
   const canInteract = message.id > 0 && !message.deletedAt;
 
@@ -239,7 +241,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           <div
             className={`max-w-full rounded-[18px] px-3.5 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap ${
               isAiReply
-                ? `bg-indigo-500/12 border border-indigo-500/25 text-stone-900 dark:text-stone-100 ${groupedWithNext ? '' : 'rounded-bl-[5px]'}`
+                ? `bg-emerald-100 text-emerald-950 border border-emerald-500/35 dark:bg-emerald-900/65 dark:text-emerald-50 dark:border-emerald-500/35 shadow-sm ${groupedWithNext ? '' : 'rounded-bl-[5px]'}`
                 : isOwn
                   ? `bg-accent text-white shadow-sm dark:shadow-none ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
                   : `bg-surface-lightPartner text-stone-900 shadow-sm dark:shadow-none dark:bg-surface-partner dark:text-stone-100 ${
@@ -248,7 +250,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             }`}
           >
             {isAiReply && (
-              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 mb-1 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold uppercase tracking-wide">
+              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 mb-1 rounded-md bg-emerald-600/20 text-emerald-800 dark:bg-emerald-500/25 dark:text-emerald-200 text-[10px] font-bold uppercase tracking-wide">
                 <span>✨ Duo AI</span>
               </div>
             )}
@@ -263,9 +265,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   onScrollToMessage?.(message.replyPreview!.id);
                 }}
                 className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 text-xs block ${
-                  isOwn
-                    ? 'bg-black/15 border-white/80 text-white/90'
-                    : 'bg-black/5 dark:bg-white/5 border-accent text-stone-700 dark:text-stone-300'
+                  isAiReply
+                    ? 'bg-emerald-950/10 dark:bg-black/25 border-emerald-500 text-emerald-900 dark:text-emerald-100'
+                    : isOwn
+                      ? 'bg-black/15 border-white/80 text-white/90'
+                      : 'bg-black/5 dark:bg-white/5 border-accent text-stone-700 dark:text-stone-300'
                 }`}
               >
                 <div className="font-semibold truncate">{replyAuthor}</div>

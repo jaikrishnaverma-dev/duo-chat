@@ -1644,13 +1644,13 @@ export function ChatRoom({
             {/* Broadcast "Duo AI is thinking..." indicator for everyone in the chat */}
             {aiThinking && (
               <div className="flex items-start mt-2">
-                <div className="px-3.5 py-2 rounded-[18px] rounded-bl-[5px] bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-indigo-200 text-xs font-medium flex items-center gap-2 shadow-sm">
+                <div className="px-3.5 py-2 rounded-[18px] rounded-bl-[5px] bg-emerald-100 dark:bg-emerald-900/65 border border-emerald-500/35 text-emerald-900 dark:text-emerald-100 text-xs font-medium flex items-center gap-2 shadow-sm">
                   <span aria-hidden="true">✨</span>
                   <span>Duo AI is thinking</span>
                   <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-1" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-2" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-3" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-dot-1" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-dot-2" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-dot-3" />
                   </span>
                 </div>
               </div>
