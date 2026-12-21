@@ -10,6 +10,7 @@ import { apiLimiter } from './middleware/rateLimit.js';
 import { createRoomsRouter, RoomsRouterHooks } from './routes/rooms.js';
 import { createInvitesRouter } from './routes/invites.js';
 import { createContactsRouter } from './routes/contacts.js';
+import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMessagesRouter } from './routes/messages.js';
 import { createPushRouter, PushRouterHooks } from './routes/push.js';
@@ -89,6 +90,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   });
 
   app.use('/api/auth', createAuthRouter());
+  app.use('/api/ai', createAiRouter());
   app.use('/api/contacts', createContactsRouter());
   app.use('/api/invites', createInvitesRouter({ onPartnerJoined: options.roomHooks?.onPartnerJoined }));
   app.use('/api/rooms', createRoomsRouter(options.roomHooks));

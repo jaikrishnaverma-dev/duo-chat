@@ -175,7 +175,79 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface AiToolEvent {
+  serverId: number;
+  serverName: string;
+  toolName: string;
+  ok: boolean;
+  summary: string;
+}
+
+export interface AiChatMessage {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string | null;
+  toolEvents?: AiToolEvent[];
+  createdAt: string;
+}
+
+export interface AiMcpServer {
+  id: number;
+  name: string;
+  serverUrl: string;
+  hasAuthToken: boolean;
+  description: string | null;
+  enabled: boolean;
+  isDefault: boolean;
+  disabledTools: string[];
+  tools: Array<{ name: string; description: string; disabled: boolean }>;
+  statusError?: string;
+}
+
 export const api = {
+  getAiMessages: () => apiFetch<{ messages: AiChatMessage[] }>('/api/ai/messages'),
+
+  sendAiMessage: (message: string) =>
+    apiFetch<{ ok: boolean; userMessageId: number; assistantMessage: AiChatMessage }>(
+      '/api/ai/chat',
+      { method: 'POST', body: JSON.stringify({ message }) }
+    ),
+
+  clearAiMessages: () => apiFetch<{ ok: boolean }>('/api/ai/messages', { method: 'DELETE' }),
+
+  getMcpServers: (discover = false) =>
+    apiFetch<{ servers: AiMcpServer[] }>(`/api/ai/mcp-servers${discover ? '?discover=1' : ''}`),
+
+  addMcpServer: (payload: {
+    name: string;
+    serverUrl: string;
+    authToken?: string;
+    description?: string;
+  }) =>
+    apiFetch<{ ok: boolean; id: number }>('/api/ai/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateMcpServer: (
+    id: number,
+    payload: {
+      name?: string;
+      serverUrl?: string;
+      authToken?: string;
+      enabled?: boolean;
+      disabledTools?: string[];
+    }
+  ) =>
+    apiFetch<{ ok: boolean }>(`/api/ai/mcp-servers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMcpServer: (id: number) =>
+    apiFetch<{ ok: boolean }>(`/api/ai/mcp-servers/${id}`, { method: 'DELETE' }),
+
   getAuthMe: () => apiFetch<AuthMeResponse>('/api/auth/me'),
 
   getEcoApps: () => apiFetch<{ success: boolean; apps: EcoLauncherApp[] }>('/api/auth/eco/apps'),

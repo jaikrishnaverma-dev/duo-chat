@@ -7,7 +7,8 @@ import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { extractTokenFromCookies, resolveVerifiedMember } from '../middleware/auth.js';
 import { createOrGetMessage, getMessageById } from '../services/messages.js';
-import { encryptMessageBody } from '../utils/crypto.js';
+import { answerInlineAiMention } from '../services/ai.js';
+import { decryptMessageBody, encryptMessageBody } from '../utils/crypto.js';
 
 interface SocketAuthData {
   memberId: number;
@@ -332,6 +333,61 @@ export function setupSocketServer(
         }
 
         ack?.({ ok: true, message });
+
+        // Inline @ai trigger in any 1-to-1 or group chat (general LLM Q&A only — NO MCP tools)
+        if (created && type === 'text' && !clientId.startsWith('ai-')) {
+          const trimmed = body.trim();
+          const match = trimmed.match(/^@ai(?:\s+([\s\S]*))?$/i);
+          if (match) {
+            const question = (match[1] || '').trim();
+            (async () => {
+              try {
+                // Emit typing cue so chat participants know AI is answering
+                io.to(roomChannel).emit('typing:update', { memberId: auth.memberId, isTyping: true });
+
+                const [ctxRows] = await pool.query<RowDataPacket[]>(
+                  `SELECT m.body_enc, m.iv, m.tag, mb.name AS sender_name
+                   FROM messages m
+                   INNER JOIN members mb ON mb.id = m.member_id
+                   WHERE m.room_id = ? AND m.type = 'text' AND m.deleted_at IS NULL AND m.id < ?
+                   ORDER BY m.id DESC
+                   LIMIT 6`,
+                  [auth.roomId, message.id]
+                );
+                const recentLines = ctxRows.reverse().map((r) => {
+                  try {
+                    const txt = decryptMessageBody(r.body_enc, r.iv, r.tag);
+                    return `${String(r.sender_name)}: ${txt.slice(0, 200)}`;
+                  } catch {
+                    return '';
+                  }
+                }).filter(Boolean);
+
+                const aiAnswer = await answerInlineAiMention({
+                  roomId: auth.roomId,
+                  askerName: auth.memberName,
+                  question,
+                  recentLines,
+                });
+
+                io.to(roomChannel).emit('typing:update', { memberId: auth.memberId, isTyping: false });
+                if (!aiAnswer) return;
+
+                const { message: aiMessage } = await createOrGetMessage({
+                  roomId: auth.roomId,
+                  memberId: auth.memberId,
+                  clientId: `ai-${message.id}`,
+                  body: aiAnswer,
+                  type: 'text',
+                  replyTo: message.id,
+                });
+                io.to(roomChannel).emit('message:new', { message: aiMessage });
+              } catch (aiErr) {
+                console.error('[ai] inline @ai error:', aiErr);
+              }
+            })();
+          }
+        }
       } catch (err) {
         console.error('[socket] message:send error:', err);
         ack?.({ ok: false, error: 'Failed to send message' });

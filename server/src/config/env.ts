@@ -36,6 +36,9 @@ const envSchema = z.object({
   ECO_APP_KEY: z.string().min(1).default('duo'),
   ECO_CLIENT_SECRET: z.string().optional().default(''),
   ECO_REDIRECT_URI: z.string().optional().default(''),
+  OPENROUTER_API_KEY: z.string().optional().default(''),
+  OPENROUTER_MODEL: z.string().default('openrouter/free'),
+  MCP_HUB_URL: z.string().url().default('https://mcphub.apptiva.in'),
 });
 
 export type AppConfig = ReturnType<typeof loadConfig>;

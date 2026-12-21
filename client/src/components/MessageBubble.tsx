@@ -59,7 +59,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const bubbleRowRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const emojiOnly = !message.deletedAt && message.type === 'text' && isEmojiOnly(message.body);
+  const isAiReply = message.clientId.startsWith('ai-') && message.type === 'text';
+  const emojiOnly = !isAiReply && !message.deletedAt && message.type === 'text' && isEmojiOnly(message.body);
   const canInteract = message.id > 0 && !message.deletedAt;
 
   useLayoutEffect(() => {
@@ -237,14 +238,21 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         ) : (
           <div
             className={`max-w-full rounded-[18px] px-3.5 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap ${
-              isOwn
-                ? `bg-accent text-white shadow-sm dark:shadow-none ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
-                : `bg-surface-lightPartner text-stone-900 shadow-sm dark:shadow-none dark:bg-surface-partner dark:text-stone-100 ${
-                    groupedWithNext ? '' : 'rounded-bl-[5px]'
-                  }`
+              isAiReply
+                ? `bg-indigo-500/12 border border-indigo-500/25 text-stone-900 dark:text-stone-100 ${groupedWithNext ? '' : 'rounded-bl-[5px]'}`
+                : isOwn
+                  ? `bg-accent text-white shadow-sm dark:shadow-none ${groupedWithNext ? '' : 'rounded-br-[5px]'}`
+                  : `bg-surface-lightPartner text-stone-900 shadow-sm dark:shadow-none dark:bg-surface-partner dark:text-stone-100 ${
+                      groupedWithNext ? '' : 'rounded-bl-[5px]'
+                    }`
             }`}
           >
-            {showSenderName && !isOwn && senderName && !groupedWithPrev && (
+            {isAiReply && (
+              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 mb-1 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold uppercase tracking-wide">
+                <span>✨ Duo AI</span>
+              </div>
+            )}
+            {showSenderName && !isOwn && !isAiReply && senderName && !groupedWithPrev && (
               <div className="text-[11px] font-semibold text-accent mb-0.5">{senderName}</div>
             )}
             {message.replyPreview && !message.deletedAt && (

@@ -58,6 +58,7 @@ interface WhatsAppHomeProps {
   onOpenRoom: (slug: string) => void;
   onOpenInvite: (token: string) => void;
   onOpenNewGroup: () => void;
+  onOpenAi: () => void;
   onForgetRoom: (slug: string) => void;
   onCreated: (slug: string) => void;
   onRefresh: () => void;
@@ -77,6 +78,7 @@ export function WhatsAppHome({
   onOpenRoom,
   onOpenInvite,
   onOpenNewGroup,
+  onOpenAi,
   onForgetRoom,
   onRefresh,
 }: WhatsAppHomeProps) {
@@ -621,6 +623,38 @@ export function WhatsAppHome({
                 </div>
               ))}
             </section>
+          )}
+
+          {/* Always-Pinned Duo AI Assistant Chat (special 1-to-1 AI + MCP Hub) */}
+          {filter === 'all' && !search.trim() && (
+            <button
+              type="button"
+              onClick={onOpenAi}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500/10 to-violet-500/10 border border-indigo-500/20 hover:border-indigo-500/40 text-left transition-colors"
+            >
+              <span className="relative w-12 h-12 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center text-xl shrink-0">
+                ✨
+                <span className="absolute -bottom-0.5 -right-0.5 px-1 h-4 rounded-md bg-emerald-500 text-white text-[8px] font-bold flex items-center justify-center border border-surface-lightCard dark:border-surface-card">
+                  MCP
+                </span>
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold text-[15px] truncate">Duo AI Assistant</span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                      AI
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300 shrink-0">
+                    Pinned
+                  </span>
+                </div>
+                <p className="text-[13px] text-stone-500 dark:text-stone-400 truncate mt-0.5">
+                  Tasks, reminders &amp; MCP Hub · Or type @ai in any chat
+                </p>
+              </div>
+            </button>
           )}
 
           {/* WhatsApp-style Collapsible Locked Chats Folder */}

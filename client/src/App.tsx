@@ -12,6 +12,7 @@ import { EcoAppsSwitcher } from './components/EcoAppsSwitcher';
 import { WhatsAppHome } from './components/WhatsAppHome';
 import { InviteGate } from './components/InviteGate';
 import { NewGroupPage } from './components/NewGroupPage';
+import { AiAssistantPage } from './components/AiAssistantPage';
 import {
   CloseIcon,
   LockIcon,
@@ -62,6 +63,9 @@ export function App() {
   );
   const [isNewGroupPage, setIsNewGroupPage] = useState<boolean>(
     () => window.location.pathname === '/new-group'
+  );
+  const [isAiPage, setIsAiPage] = useState<boolean>(
+    () => window.location.pathname === '/ai'
   );
   const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
   const [pendingInvites, setPendingInvites] = useState<PendingInviteSummary[]>([]);
@@ -184,6 +188,7 @@ export function App() {
       setSlug(getSlugFromPath(window.location.pathname));
       setInviteToken(getInviteTokenFromPath(window.location.pathname));
       setIsNewGroupPage(window.location.pathname === '/new-group');
+      setIsAiPage(window.location.pathname === '/ai');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -194,6 +199,7 @@ export function App() {
     setSlug(getSlugFromPath(path));
     setInviteToken(getInviteTokenFromPath(path));
     setIsNewGroupPage(path === '/new-group');
+    setIsAiPage(path === '/ai');
   };
 
   const handleForgetRoom = async (roomSlug: string) => {
@@ -213,7 +219,9 @@ export function App() {
 
   return (
     <div className="app-dvh flex flex-col bg-surface-light text-stone-900 dark:bg-surface-dark dark:text-stone-100">
-      {isNewGroupPage ? (
+      {isAiPage ? (
+        <AiAssistantPage ecoUser={ecoUser} onBack={() => navigate('/')} />
+      ) : isNewGroupPage ? (
         <NewGroupPage
           ecoUser={ecoUser}
           onCancel={() => navigate('/')}
@@ -267,6 +275,7 @@ export function App() {
           onOpenRoom={(roomSlug) => navigate(`/r/${roomSlug}`)}
           onOpenInvite={(tok) => navigate(`/i/${tok}`)}
           onOpenNewGroup={() => navigate('/new-group')}
+          onOpenAi={() => navigate('/ai')}
           onForgetRoom={handleForgetRoom}
           onCreated={(createdSlug) => {
             refreshMyRooms();
