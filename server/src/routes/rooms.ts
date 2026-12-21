@@ -144,6 +144,7 @@ export interface RoomsRouterHooks {
       allowExtraMembers?: boolean;
       memberCount?: number;
       aiName?: string;
+      aiPrompt?: string | null;
     },
     systemMessageId?: number
   ) => void | Promise<void>;
@@ -787,7 +788,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const slug = slugCheck.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.password_enabled, r.ai_name, r.creator_member_id, r.created_at,
+      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.password_enabled, r.ai_name, r.ai_prompt, r.creator_member_id, r.created_at,
               (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
        FROM rooms r
        WHERE r.slug = ?
@@ -963,6 +964,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         allowExtraMembers,
         passwordEnabled: Number(roomRow.password_enabled ?? 1) === 1,
         aiName: roomRow.ai_name ? String(roomRow.ai_name) : 'Duo AI',
+        aiPrompt: roomRow.ai_prompt ? String(roomRow.ai_prompt) : null,
         isFull,
         isCreator,
         lockMode,
@@ -1753,6 +1755,76 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       }
 
       res.json({ ok: true, aiName });
+    })
+  );
+
+  // Admin-only: customize the AI's role/persona prompt for a specific group chat
+  router.patch(
+    '/:slug/ai-prompt',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const rawPrompt = typeof req.body?.aiPrompt === 'string' ? req.body.aiPrompt.trim() : '';
+      if (rawPrompt.length > 400) {
+        res.status(400).json({ error: 'AI role prompt must be 400 characters or fewer.' });
+        return;
+      }
+      const aiPrompt = rawPrompt.length > 0 ? rawPrompt : null;
+
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, slug, room_type, creator_member_id FROM rooms WHERE id = ? LIMIT 1',
+        [auth.roomId]
+      );
+      if (roomRows.length === 0) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+      if (String(roomRows[0].room_type) === 'direct') {
+        res.status(403).json({ error: 'Custom AI role prompts are only for group chats.' });
+        return;
+      }
+
+      let creatorId =
+        roomRows[0].creator_member_id !== null && roomRows[0].creator_member_id !== undefined
+          ? Number(roomRows[0].creator_member_id)
+          : null;
+      if (creatorId === null) {
+        const [first] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC LIMIT 1',
+          [auth.roomId]
+        );
+        creatorId = first[0] ? Number(first[0].id) : null;
+      }
+      if (creatorId !== auth.memberId) {
+        res.status(403).json({ error: 'Only the group admin can update the AI role prompt.' });
+        return;
+      }
+
+      await pool.query('UPDATE rooms SET ai_prompt = ? WHERE id = ?', [aiPrompt, auth.roomId]);
+
+      const sysBody = encryptMessageBody(
+        aiPrompt
+          ? `${auth.memberName} updated the AI role prompt`
+          : `${auth.memberName} reset the AI role prompt to default`
+      );
+      const [sysRes] = await pool.query<ResultSetHeader>(
+        `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+         VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+        [
+          auth.roomId,
+          auth.memberId,
+          `sys-aiprompt-${nanoid(10)}`,
+          sysBody.bodyEnc,
+          sysBody.iv,
+          sysBody.tag,
+        ]
+      );
+
+      if (hooks.onRoomUpdated) {
+        await hooks.onRoomUpdated(auth.roomSlug, { aiPrompt }, sysRes.insertId);
+      }
+
+      res.json({ ok: true, aiPrompt });
     })
   );
 

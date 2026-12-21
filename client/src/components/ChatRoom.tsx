@@ -110,6 +110,9 @@ export function ChatRoom({
   const [roomAiName, setRoomAiName] = useState<string>(
     () => initialInfo.room.aiName || 'Duo AI'
   );
+  const [roomAiPrompt, setRoomAiPrompt] = useState<string | null>(
+    () => initialInfo.room.aiPrompt ?? null
+  );
   const [thinkingAiName, setThinkingAiName] = useState<string>(
     () => initialInfo.room.aiName || 'Duo AI'
   );
@@ -713,12 +716,16 @@ export function ChatRoom({
       allowExtraMembers?: boolean;
       memberCount?: number;
       aiName?: string;
+      aiPrompt?: string | null;
     }) => {
       if (typeof data.maxMembers === 'number') setRoomMaxMembers(data.maxMembers);
       if (typeof data.allowExtraMembers === 'boolean') setRoomAllowExtra(data.allowExtraMembers);
       if (typeof data.aiName === 'string' && data.aiName.trim()) {
         setRoomAiName(data.aiName);
         setThinkingAiName(data.aiName);
+      }
+      if ('aiPrompt' in data) {
+        setRoomAiPrompt(data.aiPrompt ?? null);
       }
     });
 
@@ -1994,12 +2001,16 @@ export function ChatRoom({
           lockMode={roomIsLocked ? 'always' : 'never'}
           isLocked={roomIsLocked}
           aiName={roomAiName}
+          aiPrompt={roomAiPrompt}
           passwordEnabled={initialInfo.room.passwordEnabled ?? false}
           allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
           onAiNameUpdated={(nextName) => {
             setRoomAiName(nextName);
             setThinkingAiName(nextName);
+          }}
+          onAiPromptUpdated={(nextPrompt) => {
+            setRoomAiPrompt(nextPrompt);
           }}
           onLockChanged={(nextLocked) => {
             setRoomIsLocked(nextLocked);

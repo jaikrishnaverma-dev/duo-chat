@@ -41,12 +41,14 @@ interface RoomSettingsModalProps {
   lockMode?: 'auto' | 'always' | 'never';
   isLocked?: boolean;
   aiName?: string;
+  aiPrompt?: string | null;
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
   onLockChanged?: (locked: boolean) => void;
   onAiNameUpdated?: (aiName: string) => void;
+  onAiPromptUpdated?: (aiPrompt: string | null) => void;
   onPushSubscribed?: () => void;
   onMembersChanged?: (members: MemberSummary[]) => void;
   onOpenDirectChat?: (slug: string) => void;
@@ -73,12 +75,14 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   lockMode: initialLockMode = 'never',
   isLocked: initialIsLocked,
   aiName: initialAiName = 'Duo AI',
+  aiPrompt: initialAiPrompt = null,
   highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
   onLockChanged,
   onAiNameUpdated,
+  onAiPromptUpdated,
   onPushSubscribed,
   onMembersChanged,
   onOpenDirectChat,
@@ -108,6 +112,34 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   useEffect(() => {
     setAiNameDraft(initialAiName);
   }, [initialAiName]);
+
+  // Per-group AI role / persona prompt (admin-only edit; visible to all members)
+  const [aiPromptDraft, setAiPromptDraft] = useState(initialAiPrompt || '');
+  const [aiPromptBusy, setAiPromptBusy] = useState(false);
+  const [aiPromptMsg, setAiPromptMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setAiPromptDraft(initialAiPrompt || '');
+  }, [initialAiPrompt]);
+
+  const AI_ROLE_PRESETS = [
+    { label: 'Default', prompt: '' },
+    {
+      label: 'Witty Banter',
+      prompt: 'Speak like a witty, playful best friend with light roasting and sharp humor.',
+    },
+    {
+      label: 'Hinglish Dost',
+      prompt: 'Reply in casual, friendly Hinglish like a close college buddy — warm, funny, and relatable.',
+    },
+    {
+      label: 'Tech / Study Mentor',
+      prompt: 'Act as a sharp, supportive tech & study mentor: give clear explanations and practical next steps.',
+    },
+    {
+      label: 'Hype Buddy',
+      prompt: 'Be super encouraging, energetic, and positive — celebrate wins and keep spirits high.',
+    },
+  ];
 
   // Member actions sheet (tap opens 1-to-1 chat; long-press / ⋮ opens options)
   const [selectedMember, setSelectedMember] = useState<MemberSummary | null>(null);
@@ -697,6 +729,116 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             {aiNameMsg && (
               <p className="text-xs text-emerald-600 dark:text-emerald-400">{aiNameMsg}</p>
             )}
+
+            {/* Group AI Role / Persona Prompt (Admin-only edit, visible to all members) */}
+            <div className="pt-2.5 border-t border-stone-200/70 dark:border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-stone-700 dark:text-stone-200">
+                  AI Role &amp; Persona
+                </div>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-300 font-semibold">
+                  {isCreator ? 'Admin control' : 'Set by admin'}
+                </span>
+              </div>
+
+              {isCreator ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAiPromptBusy(true);
+                    setAiPromptMsg(null);
+                    try {
+                      const val = aiPromptDraft.trim() || null;
+                      const res = await api.updateRoomAiPrompt(slug, val);
+                      setAiPromptDraft(res.aiPrompt || '');
+                      onAiPromptUpdated?.(res.aiPrompt);
+                      setAiPromptMsg(
+                        res.aiPrompt ? 'AI role prompt updated for this group.' : 'Reset to default persona.'
+                      );
+                    } catch (err) {
+                      setAiPromptMsg(
+                        err instanceof Error ? err.message : 'Could not update AI role prompt.'
+                      );
+                    } finally {
+                      setAiPromptBusy(false);
+                    }
+                  }}
+                  className="space-y-2"
+                >
+                  <div className="flex flex-wrap gap-1.5">
+                    {AI_ROLE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setAiPromptDraft(preset.prompt);
+                          setAiPromptMsg(null);
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                          aiPromptDraft.trim() === preset.prompt
+                            ? 'bg-accent text-white'
+                            : 'bg-white dark:bg-surface-card text-stone-600 dark:text-stone-300 border border-stone-200 dark:border-white/10'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    maxLength={400}
+                    value={aiPromptDraft}
+                    onChange={(e) => setAiPromptDraft(e.target.value)}
+                    placeholder="e.g. Reply like a chill Hinglish buddy who jokes around and keeps replies short..."
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-surface-card text-xs border border-stone-200 dark:border-white/10 resize-none focus:outline-none focus:ring-2 focus:ring-accent"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-stone-400">
+                      {aiPromptDraft.length}/400
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {aiPromptDraft.trim() && (
+                        <button
+                          type="button"
+                          disabled={aiPromptBusy}
+                          onClick={async () => {
+                            setAiPromptBusy(true);
+                            setAiPromptMsg(null);
+                            try {
+                              await api.updateRoomAiPrompt(slug, null);
+                              setAiPromptDraft('');
+                              onAiPromptUpdated?.(null);
+                              setAiPromptMsg('Reset to default persona.');
+                            } finally {
+                              setAiPromptBusy(false);
+                            }
+                          }}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-black/5 dark:bg-white/10 text-[11px] font-medium"
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={aiPromptBusy}
+                        className="min-h-[32px] px-3 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-[11px] font-semibold"
+                      >
+                        {aiPromptBusy ? 'Saving...' : 'Save Role'}
+                      </button>
+                    </div>
+                  </div>
+                  {aiPromptMsg && (
+                    <p className="text-xs text-emerald-600 dark:text-emerald-400">{aiPromptMsg}</p>
+                  )}
+                </form>
+              ) : (
+                <p className="text-xs text-stone-600 dark:text-stone-300 bg-white/60 dark:bg-surface-card/60 rounded-xl px-2.5 py-2">
+                  {initialAiPrompt
+                    ? initialAiPrompt
+                    : 'Default friendly persona (only the group admin can customize this).'}
+                </p>
+              )}
+            </div>
           </div>
         )}
 

@@ -59,6 +59,7 @@ export interface SocketManager {
       allowExtraMembers?: boolean;
       memberCount?: number;
       aiName?: string;
+      aiPrompt?: string | null;
     },
     systemMessageId?: number
   ) => Promise<void>;
@@ -352,10 +353,11 @@ export function setupSocketServer(
         // Inline @ai (or @<aiName>) trigger OR solo-mode companion reply when only 1 person is online
         if (created && type === 'text' && !clientId.startsWith('ai-')) {
           const [roomAiRows] = await pool.query<RowDataPacket[]>(
-            'SELECT ai_name FROM rooms WHERE id = ? LIMIT 1',
+            'SELECT ai_name, ai_prompt FROM rooms WHERE id = ? LIMIT 1',
             [auth.roomId]
           );
           const aiName = String(roomAiRows[0]?.ai_name || 'Duo AI').trim() || 'Duo AI';
+          const aiPrompt = roomAiRows[0]?.ai_prompt ? String(roomAiRows[0].ai_prompt) : null;
           const escapedAi = aiName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const mentionRegex = new RegExp(`^@(?:ai|${escapedAi})(?:\\s+([\\s\\S]*))?$`, 'i');
 
@@ -435,6 +437,7 @@ export function setupSocketServer(
                   aiAnswer = await answerInlineAiMention({
                     roomId: auth.roomId,
                     aiName,
+                    aiPrompt,
                     askerName: auth.memberName,
                     question,
                     recentLines,
@@ -444,6 +447,7 @@ export function setupSocketServer(
                   const solo = await answerSoloCompanion({
                     roomId: auth.roomId,
                     aiName,
+                    aiPrompt,
                     askerName: auth.memberName,
                     userMessage: question,
                     recentLines,
@@ -863,6 +867,7 @@ export function setupSocketServer(
         allowExtraMembers?: boolean;
         memberCount?: number;
         aiName?: string;
+        aiPrompt?: string | null;
       },
       systemMessageId?: number
     ) => {

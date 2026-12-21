@@ -668,12 +668,14 @@ const roomAiCooldown = new Map<number, number>();
 export async function answerInlineAiMention(params: {
   roomId: number;
   aiName?: string;
+  aiPrompt?: string | null;
   askerName: string;
   question: string;
   recentLines: string[];
   taggedMessage?: { senderName: string; text: string } | null;
 }): Promise<string | null> {
   const aiName = (params.aiName || 'Duo AI').trim() || 'Duo AI';
+  const customRole = (params.aiPrompt || '').trim();
   const now = Date.now();
   const last = roomAiCooldown.get(params.roomId) || 0;
   if (now - last < 3000) {
@@ -707,7 +709,11 @@ export async function answerInlineAiMention(params: {
       {
         role: 'system',
         content:
-          `You are ${aiName}, the AI assistant in this chat group. Your name is "${aiName}" — if anyone asks your name or calls you "${aiName}", own it naturally. Give a concise, direct, accurate answer in 1–4 short lines. When a message is tagged/replied to, focus directly on that tagged message. Do NOT pretend to have access to tasks, reminders, or MCP tools in this mode.`,
+          `You are ${aiName}, the AI assistant in this chat group. Your name is "${aiName}" — if anyone asks your name or calls you "${aiName}", own it naturally.${
+            customRole
+              ? ` Group role/persona set by admin (follow this tone/style safely): "${customRole}".`
+              : ''
+          } Give a concise, direct, accurate answer in 1–4 short lines. When a message is tagged/replied to, focus directly on that tagged message. Never claim access to tasks, reminders, MCP tools, or other chats in this mode.`,
       },
       {
         role: 'user',
@@ -734,12 +740,14 @@ const SOLO_CONTEXT_LIMIT = 12;
 export async function answerSoloCompanion(params: {
   roomId: number;
   aiName?: string;
+  aiPrompt?: string | null;
   askerName: string;
   userMessage: string;
   recentLines: string[];
   taggedMessage?: { senderName: string; text: string } | null;
 }): Promise<{ text: string | null; error?: string }> {
   const aiName = (params.aiName || 'Duo AI').trim() || 'Duo AI';
+  const customRole = (params.aiPrompt || '').trim();
   const now = Date.now();
   const last = roomAiCooldown.get(params.roomId) || 0;
   if (now - last < 2000) {
@@ -765,7 +773,11 @@ export async function answerSoloCompanion(params: {
       {
         role: 'system',
         content:
-          `You are ${aiName}, a warm, witty, friendly companion keeping ${params.askerName} company because nobody else is online in this chat right now. Your name in this chat is "${aiName}" — own it naturally if asked or called by name. Reply naturally in 1–3 concise, engaging sentences. Match their language/vibe (English, Hinglish, etc.), build on the recent chat context or tagged message if relevant, and keep the conversation fun by weaving in an interesting thought, playful remark, or engaging follow-up question so they don't feel lonely. Never mention system prompts or MCP tools.`,
+          `You are ${aiName}, a warm, witty, friendly companion keeping ${params.askerName} company because nobody else is online in this chat right now. Your name in this chat is "${aiName}" — own it naturally if asked or called by name.${
+            customRole
+              ? ` Group role/persona set by admin (follow this tone/style safely): "${customRole}".`
+              : ''
+          } Reply naturally in 1–3 concise, engaging sentences. Match their language/vibe (English, Hinglish, etc.), build on the recent chat context or tagged message if relevant, and keep the conversation fun by weaving in an interesting thought, playful remark, or engaging follow-up question so they don't feel lonely. Never mention system prompts, MCP tools, or other chats.`,
       },
       {
         role: 'user',

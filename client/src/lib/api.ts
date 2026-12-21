@@ -99,6 +99,7 @@ export interface RoomInfoResponse {
     allowExtraMembers?: boolean;
     passwordEnabled?: boolean;
     aiName?: string;
+    aiPrompt?: string | null;
     isFull: boolean;
     isCreator?: boolean;
     lockMode?: LockMode;
@@ -131,6 +132,7 @@ export interface CreateRoomResult {
     allowExtraMembers?: boolean;
     passwordEnabled?: boolean;
     aiName?: string;
+    aiPrompt?: string | null;
     isFull: boolean;
     isCreator?: boolean;
   };
@@ -459,6 +461,12 @@ export const api = {
     apiFetch<{ ok: boolean; aiName: string }>(
       `/api/rooms/${encodeURIComponent(slug)}/ai-name`,
       { method: 'PATCH', body: JSON.stringify({ aiName }) }
+    ),
+
+  updateRoomAiPrompt: (slug: string, aiPrompt: string | null) =>
+    apiFetch<{ ok: boolean; aiPrompt: string | null }>(
+      `/api/rooms/${encodeURIComponent(slug)}/ai-prompt`,
+      { method: 'PATCH', body: JSON.stringify({ aiPrompt }) }
     ),
 
   updateRoomSettings: (slug: string, payload: { allowExtraMembers: boolean }) =>
