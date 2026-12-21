@@ -37,6 +37,8 @@ const envSchema = z.object({
   ECO_CLIENT_SECRET: z.string().optional().default(''),
   ECO_REDIRECT_URI: z.string().optional().default(''),
   OPENROUTER_API_KEY: z.string().optional().default(''),
+  OPENROUTER_API_KEY_2: z.string().optional().default(''),
+  OPENROUTER_API_KEYS: z.string().optional().default(''),
   OPENROUTER_MODEL: z.string().default('openrouter/free'),
   MCP_HUB_URL: z.string().url().default('https://mcphub.apptiva.in'),
 });
@@ -58,8 +60,21 @@ export function loadConfig() {
   const ecoRedirectUri =
     data.ECO_REDIRECT_URI || `${data.APP_URL.replace(/\/$/, '')}/api/auth/eco/callback`;
 
+  const openrouterApiKeys = Array.from(
+    new Set(
+      [
+        data.OPENROUTER_API_KEY,
+        data.OPENROUTER_API_KEY_2,
+        ...data.OPENROUTER_API_KEYS.split(','),
+      ]
+        .map((k) => k.trim())
+        .filter(Boolean)
+    )
+  );
+
   return {
     ...data,
+    openrouterApiKeys,
     isProd,
     cookieSecure,
     ecoRedirectUri,

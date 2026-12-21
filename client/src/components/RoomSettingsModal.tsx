@@ -241,7 +241,11 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
     try {
       const res = await api.addRoomMember(slug, addEmail.trim());
       setAddEmail('');
-      setMemberMsg(`Invited ${res.invitedEmail}! They'll see this group when they sign in.`);
+      setMemberMsg(
+        res.emailSent
+          ? `Invitation email sent to ${res.invitedEmail}!`
+          : `Invited ${res.invitedEmail}! They'll see it in Duo when they sign in.`
+      );
     } catch (err) {
       setCapError(err instanceof Error ? err.message : 'Could not invite member.');
     } finally {

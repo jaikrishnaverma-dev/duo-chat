@@ -210,6 +210,8 @@ export async function discoverToolsForServer(server: McpServerRow): Promise<{
   }
 }
 
+let activeOpenRouterKeyIndex = 0;
+
 export async function callOpenRouter(params: {
   messages: OpenRouterMessage[];
   tools?: Array<{
@@ -224,7 +226,8 @@ export async function callOpenRouter(params: {
   message?: OpenRouterMessage;
   error?: string;
 }> {
-  if (!config.OPENROUTER_API_KEY) {
+  const keys = config.openrouterApiKeys;
+  if (keys.length === 0) {
     return {
       ok: false,
       model: config.OPENROUTER_MODEL,
@@ -244,13 +247,20 @@ export async function callOpenRouter(params: {
     body.tool_choice = 'auto';
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // Try each configured key (or retry once if only 1 key is configured), rotating active key on failure
+  const totalAttempts = keys.length > 1 ? keys.length : 2;
+  const startIdx = activeOpenRouterKeyIndex;
+  let lastError = 'AI returned an empty response. Please try again.';
+
+  for (let attempt = 0; attempt < totalAttempts; attempt++) {
+    const keyIdx = (startIdx + attempt) % keys.length;
+    const apiKey = keys[keyIdx];
     try {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
           'HTTP-Referer': 'https://duo.apptiva.in',
           'X-Title': 'Duo AI Assistant',
         },
@@ -260,18 +270,17 @@ export async function callOpenRouter(params: {
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        if (res.status === 429) {
-          return {
-            ok: false,
-            model: config.OPENROUTER_MODEL,
-            error: 'AI free quota is temporarily busy. Please try again in a few seconds.',
-          };
+        lastError =
+          res.status === 429
+            ? 'AI free quota is temporarily busy. Please try again in a few seconds.'
+            : `AI request failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+        if (keys.length > 1) {
+          activeOpenRouterKeyIndex = (keyIdx + 1) % keys.length;
+          console.warn(
+            `[ai] OpenRouter key #${keyIdx + 1} failed (HTTP ${res.status}); rotating to key #${activeOpenRouterKeyIndex + 1}`
+          );
         }
-        return {
-          ok: false,
-          model: config.OPENROUTER_MODEL,
-          error: `AI request failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`,
-        };
+        continue;
       }
 
       const data = (await res.json()) as {
@@ -282,38 +291,36 @@ export async function callOpenRouter(params: {
       const hasContent = typeof msg?.content === 'string' && msg.content.trim().length > 0;
       const hasTools = Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0;
 
-      // Some openrouter/free reasoning models exhaust tokens before emitting content; retry once
-      if ((!msg || (!hasContent && !hasTools)) && attempt === 0) {
+      if (!msg || (!hasContent && !hasTools)) {
+        lastError = 'AI returned an empty response. Please try again.';
+        if (keys.length > 1) {
+          activeOpenRouterKeyIndex = (keyIdx + 1) % keys.length;
+        }
         continue;
       }
 
-      if (!msg || (!hasContent && !hasTools)) {
-        return {
-          ok: false,
-          model: data.model || config.OPENROUTER_MODEL,
-          error: 'AI returned an empty response. Please try again.',
-        };
-      }
-
+      // Stick with the working key until it fails
+      activeOpenRouterKeyIndex = keyIdx;
       return {
         ok: true,
         model: data.model || config.OPENROUTER_MODEL,
         message: msg,
       };
     } catch (err) {
-      if (attempt === 0) continue;
-      return {
-        ok: false,
-        model: config.OPENROUTER_MODEL,
-        error: err instanceof Error ? err.message : 'Unable to reach AI provider.',
-      };
+      lastError = err instanceof Error ? err.message : 'Unable to reach AI provider.';
+      if (keys.length > 1) {
+        activeOpenRouterKeyIndex = (keyIdx + 1) % keys.length;
+        console.warn(
+          `[ai] OpenRouter key #${keyIdx + 1} error (${lastError}); rotating to key #${activeOpenRouterKeyIndex + 1}`
+        );
+      }
     }
   }
 
   return {
     ok: false,
     model: config.OPENROUTER_MODEL,
-    error: 'AI returned an empty response. Please try again.',
+    error: lastError,
   };
 }
 

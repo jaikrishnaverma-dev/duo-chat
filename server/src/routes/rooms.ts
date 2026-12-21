@@ -26,6 +26,7 @@ import {
 } from '../middleware/auth.js';
 import { createRoomLimiter, joinRoomLimiter } from '../middleware/rateLimit.js';
 import { createOrGetMessage } from '../services/messages.js';
+import { sendDuoInviteEmail } from '../services/mailer.js';
 
 export const DEFAULT_MAX_MEMBERS = 2;
 export const EXTRA_MAX_MEMBERS = 20;
@@ -558,6 +559,15 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         deviceTokenHash,
       });
 
+      const shareUrl = `${config.APP_URL.replace(/\/$/, '')}/i/${inviteToken}`;
+      const emailRes = await sendDuoInviteEmail({
+        toEmail: targetEmail,
+        inviterName: creatorName,
+        roomName: roomLabel,
+        roomType: 'direct',
+        inviteUrl: shareUrl,
+      });
+
       res.status(201).json({
         alreadyExists: false,
         room: {
@@ -572,7 +582,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         },
         member: { id: created.memberId, name: creatorName },
         invitedEmail: targetEmail,
-        shareUrl: `${config.APP_URL.replace(/\/$/, '')}/i/${inviteToken}`,
+        shareUrl,
+        emailSent: emailRes.sent,
       });
     })
   );
@@ -619,6 +630,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       const deviceToken = generateDeviceToken();
       const deviceTokenHash = hashToken(deviceToken);
 
+      const groupInvites: Array<{ email: string; token: string }> = [];
       const created = await withTransaction(async (conn) => {
         const [roomRes] = await conn.query<ResultSetHeader>(
           "INSERT INTO rooms (slug, name, room_type, password_hash, password_enabled, max_members) VALUES (?, ?, 'group', ?, ?, 50)",
@@ -635,9 +647,11 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         await conn.query('UPDATE rooms SET creator_member_id = ? WHERE id = ?', [memberId, roomId]);
 
         for (const email of uniqueEmails) {
+          const tok = nanoid(24);
+          groupInvites.push({ email, token: tok });
           await conn.query(
             'INSERT INTO room_invites (room_id, invited_email, invited_by_email, invite_token) VALUES (?, ?, ?, ?)',
-            [roomId, email, ecoUser.email, nanoid(24)]
+            [roomId, email, ecoUser.email, tok]
           );
         }
 
@@ -654,6 +668,21 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
         return { roomId, memberId };
       });
+
+      if (groupInvites.length > 0) {
+        const base = config.APP_URL.replace(/\/$/, '');
+        await Promise.allSettled(
+          groupInvites.map((inv) =>
+            sendDuoInviteEmail({
+              toEmail: inv.email,
+              inviterName: creatorName,
+              roomName: groupName,
+              roomType: 'group',
+              inviteUrl: `${base}/i/${inv.token}`,
+            })
+          )
+        );
+      }
 
       setSessionCookies(res, {
         memberId: created.memberId,
@@ -1640,10 +1669,20 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         [auth.roomId, auth.memberId, `sys-add-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
       );
 
+      const shareUrl = `${config.APP_URL.replace(/\/$/, '')}/i/${token}`;
+      const emailRes = await sendDuoInviteEmail({
+        toEmail: rawEmail,
+        inviterName: auth.memberName,
+        roomName: auth.roomName,
+        roomType: 'group',
+        inviteUrl: shareUrl,
+      });
+
       res.status(201).json({
         ok: true,
         invitedEmail: rawEmail,
-        shareUrl: `${config.APP_URL.replace(/\/$/, '')}/i/${token}`,
+        shareUrl,
+        emailSent: emailRes.sent,
       });
     })
   );

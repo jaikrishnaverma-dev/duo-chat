@@ -446,7 +446,7 @@ export const api = {
     ),
 
   addRoomMember: (slug: string, email: string) =>
-    apiFetch<{ ok: boolean; invitedEmail: string; shareUrl: string }>(
+    apiFetch<{ ok: boolean; invitedEmail: string; shareUrl: string; emailSent?: boolean }>(
       `/api/rooms/${encodeURIComponent(slug)}/members`,
       { method: 'POST', body: JSON.stringify({ email }) }
     ),
