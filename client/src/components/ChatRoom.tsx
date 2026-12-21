@@ -1237,42 +1237,81 @@ export function ChatRoom({
             )}
           </button>
 
-          <div className="relative w-10 h-10 rounded-full bg-accent/15 text-accent flex items-center justify-center font-semibold text-sm shrink-0">
-            {(members.length > 2 ? initialInfo.room.name : partner?.name || initialInfo.room.name)
-              .slice(0, 1)
-              .toUpperCase()}
-            {partner && (
-              <span
-                className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-surface-lightCard dark:border-surface-card ${
-                  partnerOnline ? 'bg-emerald-500' : 'bg-stone-400 dark:bg-stone-600'
-                }`}
-              />
-            )}
-          </div>
-          <div className="min-w-0">
-            <h1 className="font-semibold text-base leading-tight truncate">
-              {members.length > 2
-                ? initialInfo.room.name
-                : partner
-                  ? partner.name
-                  : initialInfo.room.name}
-            </h1>
-            <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
-              {!connected
-                ? 'Reconnecting...'
-                : !partner
-                  ? 'Waiting for partner to join'
-                  : partnerTyping
-                    ? members.length > 2
-                      ? `${typingMemberIds.map((id) => memberNameById.get(id) || 'Someone').join(', ')} typing...`
-                      : 'typing...'
-                    : members.length > 2
-                      ? `${otherMembers.filter((m) => onlineMemberIds.includes(m.id)).length + 1} of ${members.length} online`
-                      : partnerOnline
-                        ? 'online'
-                        : formatLastSeen(partner.lastSeenAt)}
-            </p>
-          </div>
+          {(() => {
+            const isGroupChat =
+              Boolean(initialInfo.room.isGroup) ||
+              initialInfo.room.roomType === 'group' ||
+              members.length > 2 ||
+              roomMaxMembers > 2;
+            return (
+              <>
+                <div
+                  className={`relative w-10 h-10 flex items-center justify-center font-semibold text-sm shrink-0 ${
+                    isGroupChat
+                      ? 'rounded-xl bg-violet-500/20 text-violet-600 dark:text-violet-300'
+                      : 'rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {(isGroupChat ? initialInfo.room.name : partner?.name || initialInfo.room.name)
+                    .slice(0, 1)
+                    .toUpperCase()}
+                  {isGroupChat ? (
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-md bg-violet-600 text-white text-[9px] font-bold flex items-center justify-center border border-surface-lightCard dark:border-surface-card"
+                      title="Group chat"
+                    >
+                      G
+                    </span>
+                  ) : (
+                    partner && (
+                      <span
+                        className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-surface-lightCard dark:border-surface-card ${
+                          partnerOnline ? 'bg-emerald-500' : 'bg-stone-400 dark:bg-stone-600'
+                        }`}
+                      />
+                    )
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h1 className="font-semibold text-base leading-tight truncate">
+                      {isGroupChat
+                        ? initialInfo.room.name
+                        : partner
+                          ? partner.name
+                          : initialInfo.room.name}
+                    </h1>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold uppercase tracking-wide shrink-0 ${
+                        isGroupChat
+                          ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {isGroupChat ? `Group · ${members.length}` : '1-to-1'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                    {!connected
+                      ? 'Reconnecting...'
+                      : !partner
+                        ? isGroupChat
+                          ? 'Group · Waiting for members'
+                          : 'Private 1-to-1 · Waiting to join'
+                        : partnerTyping
+                          ? isGroupChat
+                            ? `${typingMemberIds.map((id) => memberNameById.get(id) || 'Someone').join(', ')} typing...`
+                            : 'typing...'
+                          : isGroupChat
+                            ? `${otherMembers.filter((m) => onlineMemberIds.includes(m.id)).length + 1} of ${members.length} online`
+                            : partnerOnline
+                              ? 'online'
+                              : formatLastSeen(partner.lastSeenAt)}
+                  </p>
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         <div className="flex items-center gap-0.5 relative" onClick={(e) => e.stopPropagation()}>
@@ -1790,6 +1829,14 @@ export function ChatRoom({
           isCreator={isCreator}
           members={members}
           maxMembers={roomMaxMembers}
+          roomType={initialInfo.room.roomType}
+          isGroup={
+            Boolean(initialInfo.room.isGroup) ||
+            initialInfo.room.roomType === 'group' ||
+            members.length > 2 ||
+            roomMaxMembers > 2
+          }
+          lockMode={initialInfo.room.lockMode}
           allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
           onClose={() => {

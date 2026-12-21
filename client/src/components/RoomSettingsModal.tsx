@@ -21,7 +21,9 @@ import {
   CloseIcon,
   CopyIcon,
   LockIcon,
+  ShieldCheckIcon,
   TrashIcon,
+  UsersIcon,
   VolumeIcon,
   VolumeMuteIcon,
 } from './Icons';
@@ -30,10 +32,13 @@ interface RoomSettingsModalProps {
   slug: string;
   roomName: string;
   memberName: string;
+  roomType?: 'direct' | 'group' | 'flexible';
+  isGroup?: boolean;
   isCreator?: boolean;
   members?: MemberSummary[];
   maxMembers?: number;
   allowExtraMembers?: boolean;
+  lockMode?: 'auto' | 'always' | 'never';
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
@@ -52,10 +57,13 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   slug,
   roomName,
   memberName,
+  roomType = 'flexible',
+  isGroup = false,
   isCreator = false,
   members = [],
   maxMembers = 2,
   allowExtraMembers = false,
+  lockMode: initialLockMode = 'auto',
   highlightPush = false,
   onClose,
   onDeleteRoom,
@@ -63,6 +71,8 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   onPushSubscribed,
   onRoomSettingsUpdated,
 }) => {
+  const [lockMode, setLockMode] = useState<'auto' | 'always' | 'never'>(initialLockMode);
+  const [prefBusy, setPrefBusy] = useState(false);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
@@ -384,21 +394,72 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               Lock room now
             </button>
           )}
+
+          {/* Smart Auto Lock Mode (personal to your account) */}
+          <div className="pt-2 border-t border-stone-200/70 dark:border-white/10 space-y-1.5">
+            <div className="text-xs font-medium text-stone-700 dark:text-stone-300">
+              Chat list lock rule (only for you)
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { id: 'auto', label: 'Auto' },
+                { id: 'always', label: 'Always lock' },
+                { id: 'never', label: 'Unlocked' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={prefBusy}
+                  onClick={async () => {
+                    setPrefBusy(true);
+                    try {
+                      const res = await api.updateRoomPreferences(slug, { lockMode: opt.id });
+                      setLockMode(res.lockMode);
+                    } finally {
+                      setPrefBusy(false);
+                    }
+                  }}
+                  className={`min-h-[34px] rounded-xl text-[11px] font-semibold transition-colors ${
+                    lockMode === opt.id
+                      ? 'bg-accent text-white'
+                      : 'bg-black/5 dark:bg-white/10 text-stone-700 dark:text-stone-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-stone-500 dark:text-stone-400">
+              Auto locks 1-to-1 private chats and leaves groups unlocked.
+            </p>
+          </div>
         </div>
 
         {/* Room members & invite capacity */}
         <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-medium">
-                Room members ({members.length} / {maxMembers})
+            <div className="min-w-0">
+              <div className="text-sm font-medium flex items-center gap-1.5">
+                {isGroup ? (
+                  <>
+                    <UsersIcon className="w-4 h-4 text-violet-500" />
+                    <span>Group members ({members.length} / {maxMembers})</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheckIcon className="w-4 h-4 text-emerald-500" />
+                    <span>1-to-1 Private Chat ({members.length} / 2)</span>
+                  </>
+                )}
               </div>
               <div className="text-xs text-stone-500 dark:text-stone-400">
-                {allowExtraMembers
-                  ? 'Extra people with the link & password can join'
-                  : members.length >= maxMembers
-                    ? 'Locked — no new members can join'
-                    : 'Private 2-person room'}
+                {roomType === 'direct'
+                  ? 'Permanently capped at 2 people — nobody can add extra members.'
+                  : allowExtraMembers
+                    ? 'Extra people with the link & password can join'
+                    : members.length >= maxMembers
+                      ? 'Locked — no new members can join'
+                      : 'Private 2-person room'}
               </div>
             </div>
           </div>
@@ -416,7 +477,12 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </div>
           )}
 
-          {isCreator ? (
+          {roomType === 'direct' ? (
+            <div className="pt-2 border-t border-stone-200/70 dark:border-white/10 text-[11px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+              <ShieldCheckIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Protected 1-to-1 chat: cannot be converted into a group.</span>
+            </div>
+          ) : isCreator ? (
             <label className="flex items-center justify-between gap-3 pt-2 border-t border-stone-200/70 dark:border-white/10 cursor-pointer">
               <span className="text-xs text-stone-700 dark:text-stone-300">
                 Allow extra members to join via link

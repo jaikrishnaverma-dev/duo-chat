@@ -21,16 +21,59 @@ export interface EcoLauncherApp {
   icon_key: string;
 }
 
+export type RoomType = 'direct' | 'group' | 'flexible';
+export type LockMode = 'auto' | 'always' | 'never';
+
+export interface LastMessageSummary {
+  text: string;
+  type: 'text' | 'media' | 'system';
+  isMine: boolean;
+  createdAt: string;
+}
+
+export interface PendingInviteSummary {
+  token: string;
+  roomSlug: string;
+  roomName: string;
+  roomType: RoomType;
+  inviterName: string;
+  createdAt: string;
+}
+
+export interface InviteInfo {
+  token: string;
+  roomSlug: string;
+  roomName: string;
+  roomType: RoomType;
+  inviterName: string;
+  invitedEmailMasked: string;
+  invitedEmail?: string;
+  accepted: boolean;
+  emailMatches: boolean;
+  requiresLogin: boolean;
+}
+
 export interface MyRoomSummary {
   id: number;
   slug: string;
   name: string;
+  roomType?: RoomType;
+  isGroup?: boolean;
+  isDirect?: boolean;
   memberId: number;
   memberName: string;
   partnerName: string | null;
   memberCount: number;
   maxMembers?: number;
   allowExtraMembers?: boolean;
+  unreadCount?: number;
+  lockMode?: LockMode;
+  isLocked?: boolean;
+  isPinned?: boolean;
+  isMuted?: boolean;
+  lastMessage?: LastMessageSummary | null;
+  pendingInviteEmail?: string | null;
+  pendingInviteUrl?: string | null;
   lastActivityAt: string;
 }
 
@@ -39,11 +82,19 @@ export interface RoomInfoResponse {
     id?: number;
     slug: string;
     name: string;
+    roomType?: RoomType;
+    isGroup?: boolean;
+    isDirect?: boolean;
+    canConvertToGroup?: boolean;
     memberCount: number;
     maxMembers?: number;
     allowExtraMembers?: boolean;
     isFull: boolean;
     isCreator?: boolean;
+    lockMode?: LockMode;
+    isLocked?: boolean;
+    isPinned?: boolean;
+    isMuted?: boolean;
     createdAt?: string;
   };
   isMember: boolean;
@@ -129,7 +180,47 @@ export const api = {
       method: 'POST',
     }),
 
-  listMyRooms: () => apiFetch<{ rooms: MyRoomSummary[] }>('/api/rooms'),
+  listMyRooms: () =>
+    apiFetch<{ rooms: MyRoomSummary[]; pendingInvites?: PendingInviteSummary[] }>('/api/rooms'),
+
+  createDirectChat: (payload: { email: string; memberName?: string; label?: string }) =>
+    apiFetch<{
+      alreadyExists: boolean;
+      room: { id: number; slug: string; name: string; roomType: RoomType };
+      invitedEmail?: string;
+      shareUrl: string;
+    }>('/api/rooms/direct', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getInvite: (token: string) =>
+    apiFetch<{ invite: InviteInfo }>(`/api/invites/${encodeURIComponent(token)}`),
+
+  acceptInvite: (token: string, payload?: { memberName?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      room: { id: number; slug: string; name: string; roomType: RoomType };
+      member: { id: number; name: string };
+    }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  updateRoomPreferences: (
+    slug: string,
+    payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      lockMode: LockMode;
+      isLocked: boolean;
+      isPinned: boolean;
+      isMuted: boolean;
+    }>(`/api/rooms/${encodeURIComponent(slug)}/preferences`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 
   forgetRoom: (slug: string) =>
     apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(slug)}/forget`, {
@@ -141,6 +232,7 @@ export const api = {
     memberName: string;
     password: string;
     allowExtraMembers?: boolean;
+    roomType?: RoomType;
   }) =>
     apiFetch<CreateRoomResult>('/api/rooms', {
       method: 'POST',

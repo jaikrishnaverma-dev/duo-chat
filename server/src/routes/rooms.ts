@@ -8,6 +8,7 @@ import path from 'node:path';
 import { pool, withTransaction } from '../db/pool.js';
 import { config } from '../config/env.js';
 import {
+  decryptMessageBody,
   encryptMessageBody,
   generateDeviceToken,
   hashToken,
@@ -18,6 +19,7 @@ import {
   clearSessionCookies,
   extractEcoUserFromCookies,
   extractTokenFromCookies,
+  normalizeEmail,
   requireRoomAuth,
   resolveVerifiedMember,
   setSessionCookies,
@@ -27,11 +29,83 @@ import { createRoomLimiter, joinRoomLimiter } from '../middleware/rateLimit.js';
 export const DEFAULT_MAX_MEMBERS = 2;
 export const EXTRA_MAX_MEMBERS = 20;
 
+export type RoomType = 'direct' | 'group' | 'flexible';
+export type LockMode = 'auto' | 'always' | 'never';
+
+function computeIsGroup(roomType: string, maxMembers: number, memberCount: number): boolean {
+  if (roomType === 'group') return true;
+  if (roomType === 'direct') return false;
+  return maxMembers > DEFAULT_MAX_MEMBERS || memberCount > DEFAULT_MAX_MEMBERS;
+}
+
+function computeIsLocked(lockMode: LockMode, isGroup: boolean): boolean {
+  if (lockMode === 'always') return true;
+  if (lockMode === 'never') return false;
+  // Smart auto default: 1-to-1 private chats locked by default; groups unlocked by default
+  return !isGroup;
+}
+
+function summarizeLastMessage(row: RowDataPacket | undefined): {
+  text: string;
+  type: 'text' | 'media' | 'system';
+  isMine: boolean;
+  createdAt: string;
+} | null {
+  if (!row || !row.id) return null;
+  const type = String(row.type || 'text') as 'text' | 'media' | 'system';
+  if (row.deleted_at) {
+    return {
+      text: 'This message was deleted',
+      type,
+      isMine: false,
+      createdAt: new Date(row.created_at).toISOString(),
+    };
+  }
+  let raw = '';
+  try {
+    raw = decryptMessageBody(row.body_enc, row.iv, row.tag);
+  } catch {
+    raw = 'Encrypted message';
+  }
+  let text = raw;
+  if (type === 'media') {
+    try {
+      const parsed = JSON.parse(raw) as { mediaType?: string; caption?: string; filename?: string };
+      if (parsed.mediaType === 'image') text = parsed.caption ? `Photo · ${parsed.caption}` : 'Photo';
+      else if (parsed.mediaType === 'video') text = parsed.caption ? `Video · ${parsed.caption}` : 'Video';
+      else if (parsed.mediaType === 'audio') text = 'Voice message';
+      else text = parsed.filename || 'Media';
+    } catch {
+      text = 'Media';
+    }
+  }
+  if (text.length > 90) text = `${text.slice(0, 89)}…`;
+  return {
+    text,
+    type,
+    isMine: Boolean(row._isMine),
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
 const createRoomSchema = z.object({
   roomName: z.string().trim().min(1, 'Room name is required').max(80),
   memberName: z.string().trim().min(1, 'Your name is required').max(40),
   password: z.string().min(4, 'Password must be at least 4 characters').max(128),
   allowExtraMembers: z.boolean().optional().default(false),
+  roomType: z.enum(['direct', 'group', 'flexible']).optional(),
+});
+
+const createDirectSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address').max(255),
+  memberName: z.string().trim().min(1).max(40).optional(),
+  label: z.string().trim().max(80).optional(),
+});
+
+const preferencesSchema = z.object({
+  lockMode: z.enum(['auto', 'always', 'never']).optional(),
+  isPinned: z.boolean().optional(),
+  isMuted: z.boolean().optional(),
 });
 
 const roomSettingsSchema = z.object({
@@ -134,22 +208,38 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         id: number;
         slug: string;
         name: string;
+        roomType: RoomType;
+        isGroup: boolean;
+        isDirect: boolean;
         memberId: number;
         memberName: string;
         partnerName: string | null;
         memberCount: number;
         maxMembers: number;
         allowExtraMembers: boolean;
+        unreadCount: number;
+        lockMode: LockMode;
+        isLocked: boolean;
+        isPinned: boolean;
+        isMuted: boolean;
+        lastMessage: {
+          text: string;
+          type: 'text' | 'media' | 'system';
+          isMine: boolean;
+          createdAt: string;
+        } | null;
+        pendingInviteEmail: string | null;
+        pendingInviteUrl: string | null;
         lastActivityAt: string;
       }> = [];
 
       for (const verified of matchedMembers) {
-
         const [roomMetaRows] = await pool.query<RowDataPacket[]>(
-          'SELECT max_members FROM rooms WHERE id = ? LIMIT 1',
+          'SELECT max_members, room_type, created_at FROM rooms WHERE id = ? LIMIT 1',
           [verified.roomId]
         );
         const maxMembers = Number(roomMetaRows[0]?.max_members || DEFAULT_MAX_MEMBERS);
+        const roomType = String(roomMetaRows[0]?.room_type || 'flexible') as RoomType;
 
         const [memberRows] = await pool.query<RowDataPacket[]>(
           'SELECT id, name FROM members WHERE room_id = ? ORDER BY id ASC',
@@ -163,38 +253,270 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
               ? String(others[0].name)
               : others.map((m) => String(m.name)).join(', ');
 
-        const [lastRows] = await pool.query<RowDataPacket[]>(
-          `SELECT COALESCE(MAX(m.created_at), r.created_at) AS lastAt
-           FROM rooms r
-           LEFT JOIN messages m ON m.room_id = r.id
-           WHERE r.id = ?
-           GROUP BY r.id, r.created_at`,
+        const isGroup = computeIsGroup(roomType, maxMembers, memberRows.length);
+        const isDirect = !isGroup;
+
+        const [prefRows] = await pool.query<RowDataPacket[]>(
+          'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
+          [verified.roomId, verified.memberId]
+        );
+        const lockMode = (prefRows[0]?.lock_mode
+          ? String(prefRows[0].lock_mode)
+          : 'auto') as LockMode;
+        const isPinned = Boolean(prefRows[0]?.is_pinned);
+        const isMuted = Boolean(prefRows[0]?.is_muted);
+        const isLocked = computeIsLocked(lockMode, isGroup);
+
+        const [unreadRows] = await pool.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS cnt
+           FROM messages msg
+           LEFT JOIN receipts rc ON rc.message_id = msg.id AND rc.member_id = ?
+           WHERE msg.room_id = ?
+             AND msg.member_id <> ?
+             AND msg.type <> 'system'
+             AND msg.deleted_at IS NULL
+             AND rc.read_at IS NULL`,
+          [verified.memberId, verified.roomId, verified.memberId]
+        );
+        const unreadCount = Number(unreadRows[0]?.cnt || 0);
+
+        const [lastMsgRows] = await pool.query<RowDataPacket[]>(
+          `SELECT id, member_id, body_enc, iv, tag, type, created_at, deleted_at
+           FROM messages
+           WHERE room_id = ?
+           ORDER BY id DESC
+           LIMIT 1`,
           [verified.roomId]
         );
+        const latestRow = lastMsgRows[0];
+        if (latestRow) {
+          latestRow._isMine = Number(latestRow.member_id) === verified.memberId;
+        }
+        const lastAt = latestRow?.created_at
+          ? new Date(latestRow.created_at).toISOString()
+          : roomMetaRows[0]?.created_at
+            ? new Date(roomMetaRows[0].created_at).toISOString()
+            : new Date().toISOString();
 
-        const lastAt = lastRows[0]?.lastAt
-          ? new Date(lastRows[0].lastAt).toISOString()
-          : new Date().toISOString();
+        const lastMessage = isLocked ? null : summarizeLastMessage(latestRow);
+
+        let pendingInviteEmail: string | null = null;
+        let pendingInviteUrl: string | null = null;
+        if (others.length === 0) {
+          const [invRows] = await pool.query<RowDataPacket[]>(
+            'SELECT invited_email, invite_token FROM room_invites WHERE room_id = ? AND accepted_at IS NULL ORDER BY id DESC LIMIT 1',
+            [verified.roomId]
+          );
+          if (invRows[0]) {
+            pendingInviteEmail = String(invRows[0].invited_email);
+            pendingInviteUrl = `${config.APP_URL.replace(/\/$/, '')}/i/${String(invRows[0].invite_token)}`;
+          }
+        }
 
         rooms.push({
           id: verified.roomId,
           slug: verified.roomSlug,
           name: verified.roomName,
+          roomType,
+          isGroup,
+          isDirect,
           memberId: verified.memberId,
           memberName: verified.memberName,
           partnerName,
           memberCount: memberRows.length,
           maxMembers,
-          allowExtraMembers: maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberRows.length),
+          allowExtraMembers:
+            roomType !== 'direct' && maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberRows.length),
+          unreadCount,
+          lockMode,
+          isLocked,
+          isPinned,
+          isMuted,
+          lastMessage,
+          pendingInviteEmail,
+          pendingInviteUrl,
           lastActivityAt: lastAt,
         });
       }
 
-      rooms.sort(
-        (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+      rooms.sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+      });
+
+      let pendingInvites: Array<{
+        token: string;
+        roomSlug: string;
+        roomName: string;
+        roomType: RoomType;
+        inviterName: string;
+        createdAt: string;
+      }> = [];
+
+      if (ecoUser) {
+        const [invRows] = await pool.query<RowDataPacket[]>(
+          `SELECT i.invite_token, i.created_at,
+                  r.id AS room_id, r.slug AS room_slug, r.name AS room_name, r.room_type,
+                  (SELECT m.name FROM members m WHERE m.room_id = r.id ORDER BY m.id ASC LIMIT 1) AS inviter_name
+           FROM room_invites i
+           INNER JOIN rooms r ON r.id = i.room_id
+           WHERE i.invited_email = ? AND i.accepted_at IS NULL
+           ORDER BY i.created_at DESC`,
+          [ecoUser.email]
+        );
+        pendingInvites = invRows
+          .filter((row) => !seenRoomIds.has(Number(row.room_id)))
+          .map((row) => ({
+            token: String(row.invite_token),
+            roomSlug: String(row.room_slug),
+            roomName: String(row.room_name),
+            roomType: String(row.room_type || 'direct') as RoomType,
+            inviterName: row.inviter_name ? String(row.inviter_name) : 'Someone',
+            createdAt: new Date(row.created_at).toISOString(),
+          }));
+      }
+
+      res.json({ rooms, pendingInvites });
+    })
+  );
+
+  router.post(
+    '/direct',
+    createRoomLimiter,
+    asyncHandler(async (req: Request, res: Response) => {
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (!ecoUser) {
+        res.status(401).json({ error: 'Please sign in with Spent App to start a 1-to-1 chat.' });
+        return;
+      }
+
+      const parsed = createDirectSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email' });
+        return;
+      }
+
+      const targetEmail = normalizeEmail(parsed.data.email);
+      if (targetEmail === ecoUser.email) {
+        res.status(400).json({ error: 'You cannot start a 1-to-1 chat with your own email.' });
+        return;
+      }
+
+      const creatorName = (parsed.data.memberName || ecoUser.name || ecoUser.email.split('@')[0])
+        .trim()
+        .slice(0, 40);
+      const roomLabel = (parsed.data.label || targetEmail.split('@')[0] || 'Private Chat')
+        .trim()
+        .slice(0, 80);
+
+      const [existingRows] = await pool.query<RowDataPacket[]>(
+        `SELECT r.id, r.slug, r.name,
+                m1.id AS my_member_id, m1.name AS my_member_name, m1.device_token_hash AS my_token_hash,
+                (SELECT i.invite_token FROM room_invites i WHERE i.room_id = r.id AND i.accepted_at IS NULL LIMIT 1) AS invite_token
+         FROM rooms r
+         INNER JOIN members m1 ON m1.room_id = r.id AND (m1.email = ? OR m1.spent_user_id = ?)
+         WHERE r.room_type = 'direct'
+           AND (
+             EXISTS (SELECT 1 FROM members m2 WHERE m2.room_id = r.id AND m2.id <> m1.id AND m2.email = ?)
+             OR EXISTS (SELECT 1 FROM room_invites i2 WHERE i2.room_id = r.id AND i2.invited_email = ?)
+           )
+         LIMIT 1`,
+        [ecoUser.email, ecoUser.spentUserId, targetEmail, targetEmail]
       );
 
-      res.json({ rooms });
+      if (existingRows.length > 0) {
+        const ex = existingRows[0];
+        setSessionCookies(res, {
+          memberId: Number(ex.my_member_id),
+          roomId: Number(ex.id),
+          roomSlug: String(ex.slug),
+          deviceTokenHash: String(ex.my_token_hash),
+        });
+        const invToken = ex.invite_token ? String(ex.invite_token) : null;
+        res.json({
+          alreadyExists: true,
+          room: {
+            id: Number(ex.id),
+            slug: String(ex.slug),
+            name: String(ex.name),
+            roomType: 'direct',
+            isDirect: true,
+            isGroup: false,
+          },
+          shareUrl: invToken
+            ? `${config.APP_URL.replace(/\/$/, '')}/i/${invToken}`
+            : `${config.APP_URL.replace(/\/$/, '')}/r/${String(ex.slug)}`,
+        });
+        return;
+      }
+
+      const slug = nanoid(12);
+      const inviteToken = nanoid(24);
+      const randomPassword = nanoid(32);
+      const passwordHash = await argon2.hash(randomPassword, {
+        type: argon2.argon2id,
+        memoryCost: 19456,
+        timeCost: 2,
+        parallelism: 1,
+      });
+      const deviceToken = generateDeviceToken();
+      const deviceTokenHash = hashToken(deviceToken);
+
+      const created = await withTransaction(async (conn) => {
+        const [roomRes] = await conn.query<ResultSetHeader>(
+          "INSERT INTO rooms (slug, name, room_type, password_hash, max_members) VALUES (?, ?, 'direct', ?, 2)",
+          [slug, roomLabel, passwordHash]
+        );
+        const roomId = roomRes.insertId;
+
+        const [memberRes] = await conn.query<ResultSetHeader>(
+          'INSERT INTO members (room_id, name, spent_user_id, email, device_token_hash, last_seen_at) VALUES (?, ?, ?, ?, ?, NOW(3))',
+          [roomId, creatorName, ecoUser.spentUserId, ecoUser.email, deviceTokenHash]
+        );
+        const memberId = memberRes.insertId;
+
+        await conn.query('UPDATE rooms SET creator_member_id = ? WHERE id = ?', [memberId, roomId]);
+
+        await conn.query(
+          'INSERT INTO room_invites (room_id, invited_email, invited_by_email, invite_token) VALUES (?, ?, ?, ?)',
+          [roomId, targetEmail, ecoUser.email, inviteToken]
+        );
+
+        const sysBody = encryptMessageBody(
+          `Private 1-to-1 chat created. Only you and ${targetEmail} can join.`
+        );
+        await conn.query(
+          `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+           VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+          [roomId, memberId, `sys-dm-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
+        );
+
+        return { roomId, memberId };
+      });
+
+      setSessionCookies(res, {
+        memberId: created.memberId,
+        roomId: created.roomId,
+        roomSlug: slug,
+        deviceTokenHash,
+      });
+
+      res.status(201).json({
+        alreadyExists: false,
+        room: {
+          id: created.roomId,
+          slug,
+          name: roomLabel,
+          roomType: 'direct',
+          isDirect: true,
+          isGroup: false,
+          maxMembers: 2,
+          memberCount: 1,
+        },
+        member: { id: created.memberId, name: creatorName },
+        invitedEmail: targetEmail,
+        shareUrl: `${config.APP_URL.replace(/\/$/, '')}/i/${inviteToken}`,
+      });
     })
   );
 
@@ -205,8 +527,19 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       return;
     }
 
-    const { roomName, memberName, password, allowExtraMembers } = parsed.data;
-    const maxMembers = allowExtraMembers ? EXTRA_MAX_MEMBERS : DEFAULT_MAX_MEMBERS;
+    const { roomName, memberName, password, allowExtraMembers, roomType: requestedType } = parsed.data;
+    const roomType: RoomType =
+      requestedType === 'direct'
+        ? 'direct'
+        : requestedType === 'group' || allowExtraMembers
+          ? 'group'
+          : 'flexible';
+    const maxMembers =
+      roomType === 'direct'
+        ? DEFAULT_MAX_MEMBERS
+        : roomType === 'group'
+          ? EXTRA_MAX_MEMBERS
+          : DEFAULT_MAX_MEMBERS;
     const slug = nanoid(12);
     const passwordHash = await argon2.hash(password, {
       type: argon2.argon2id,
@@ -221,8 +554,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     const { roomId, memberId } = await withTransaction(async (conn) => {
       const [roomRes] = await conn.query<ResultSetHeader>(
-        'INSERT INTO rooms (slug, name, password_hash, max_members) VALUES (?, ?, ?, ?)',
-        [slug, roomName, passwordHash, maxMembers]
+        'INSERT INTO rooms (slug, name, room_type, password_hash, max_members) VALUES (?, ?, ?, ?, ?)',
+        [slug, roomName, roomType, passwordHash, maxMembers]
       );
       const createdRoomId = roomRes.insertId;
 
@@ -295,7 +628,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const slug = slugCheck.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      `SELECT r.id, r.slug, r.name, r.max_members, r.creator_member_id, r.created_at,
+      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.creator_member_id, r.created_at,
               (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
        FROM rooms r
        WHERE r.slug = ?
@@ -311,7 +644,11 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const roomRow = roomRows[0];
     const memberCount = Number(roomRow.memberCount);
     const maxMembers = Number(roomRow.max_members || DEFAULT_MAX_MEMBERS);
-    const allowExtraMembers = maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount);
+    const roomType = String(roomRow.room_type || 'flexible') as RoomType;
+    const isGroup = computeIsGroup(roomType, maxMembers, memberCount);
+    const isDirect = !isGroup;
+    const allowExtraMembers =
+      roomType !== 'direct' && maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount);
     const isFull = memberCount >= maxMembers;
     const token = extractTokenFromCookies(req.cookies, slug);
     let verified = await resolveVerifiedMember(token, slug);
@@ -396,16 +733,33 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       lastSeenAt: m.last_seen_at,
     }));
 
+    const [prefRows] = await pool.query<RowDataPacket[]>(
+      'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
+      [verified.roomId, verified.memberId]
+    );
+    const lockMode = (prefRows[0]?.lock_mode ? String(prefRows[0].lock_mode) : 'auto') as LockMode;
+    const isPinned = Boolean(prefRows[0]?.is_pinned);
+    const isMuted = Boolean(prefRows[0]?.is_muted);
+    const isLocked = computeIsLocked(lockMode, isGroup);
+
     res.json({
       room: {
         id: Number(roomRow.id),
         slug: String(roomRow.slug),
         name: String(roomRow.name),
+        roomType,
+        isGroup,
+        isDirect,
+        canConvertToGroup: roomType === 'flexible',
         memberCount,
         maxMembers,
         allowExtraMembers,
         isFull,
         isCreator,
+        lockMode,
+        isLocked,
+        isPinned,
+        isMuted,
         createdAt: roomRow.created_at,
       },
       isMember: true,
@@ -677,13 +1031,17 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       try {
         const updated = await withTransaction(async (conn) => {
           const [roomRows] = await conn.query<RowDataPacket[]>(
-            'SELECT id, slug, name, max_members, creator_member_id FROM rooms WHERE id = ? FOR UPDATE',
+            'SELECT id, slug, name, room_type, max_members, creator_member_id FROM rooms WHERE id = ? FOR UPDATE',
             [auth.roomId]
           );
           if (roomRows.length === 0) {
             throw new Error('ROOM_NOT_FOUND');
           }
           const roomRow = roomRows[0];
+
+          if (String(roomRow.room_type) === 'direct' && allowExtraMembers) {
+            throw new Error('DIRECT_LOCKED');
+          }
 
           let creatorId =
             roomRow.creator_member_id !== null && roomRow.creator_member_id !== undefined
@@ -760,6 +1118,12 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           isFull: updated.memberCount >= updated.maxMembers,
         });
       } catch (err) {
+        if (err instanceof Error && err.message === 'DIRECT_LOCKED') {
+          res.status(403).json({
+            error: '1-to-1 private chats cannot be converted into groups. Create a new group instead.',
+          });
+          return;
+        }
         if (err instanceof Error && err.message === 'NOT_CREATOR') {
           res.status(403).json({ error: 'Only the room creator can change who can join' });
           return;
@@ -788,6 +1152,66 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
   }));
+
+  router.patch(
+    '/:slug/preferences',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const parsed = preferencesSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid preferences' });
+        return;
+      }
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      const { lockMode, isPinned, isMuted } = parsed.data;
+
+      await pool.query(
+        `INSERT INTO member_preferences (room_id, member_id, owner_email, lock_mode, is_pinned, is_muted)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           owner_email = COALESCE(VALUES(owner_email), owner_email),
+           lock_mode = COALESCE(?, lock_mode),
+           is_pinned = COALESCE(?, is_pinned),
+           is_muted = COALESCE(?, is_muted)`,
+        [
+          auth.roomId,
+          auth.memberId,
+          ecoUser?.email ?? null,
+          lockMode ?? 'auto',
+          isPinned ? 1 : 0,
+          isMuted ? 1 : 0,
+          lockMode ?? null,
+          isPinned !== undefined ? (isPinned ? 1 : 0) : null,
+          isMuted !== undefined ? (isMuted ? 1 : 0) : null,
+        ]
+      );
+
+      const [rows] = await pool.query<RowDataPacket[]>(
+        'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
+        [auth.roomId, auth.memberId]
+      );
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        `SELECT r.room_type, r.max_members, (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS cnt
+         FROM rooms r WHERE r.id = ? LIMIT 1`,
+        [auth.roomId]
+      );
+      const isGroup = computeIsGroup(
+        String(roomRows[0]?.room_type || 'flexible'),
+        Number(roomRows[0]?.max_members || 2),
+        Number(roomRows[0]?.cnt || 1)
+      );
+      const finalLockMode = (rows[0]?.lock_mode ? String(rows[0].lock_mode) : 'auto') as LockMode;
+
+      res.json({
+        ok: true,
+        lockMode: finalLockMode,
+        isLocked: computeIsLocked(finalLockMode, isGroup),
+        isPinned: Boolean(rows[0]?.is_pinned),
+        isMuted: Boolean(rows[0]?.is_muted),
+      });
+    })
+  );
 
   router.post(
     '/:slug/link',
