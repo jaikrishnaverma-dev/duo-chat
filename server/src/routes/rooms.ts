@@ -505,7 +505,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
       const created = await withTransaction(async (conn) => {
         const [roomRes] = await conn.query<ResultSetHeader>(
-          "INSERT INTO rooms (slug, name, room_type, password_hash, max_members) VALUES (?, ?, 'direct', ?, 2)",
+          "INSERT INTO rooms (slug, name, room_type, password_hash, password_enabled, max_members) VALUES (?, ?, 'direct', ?, 1, 2)",
           [slug, roomLabel, passwordHash]
         );
         const roomId = roomRes.insertId;
@@ -592,7 +592,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       );
 
       const slug = nanoid(12);
-      const secretForHash = password && password.length >= 4 ? password : nanoid(32);
+      const hasPassword = Boolean(password && password.length >= 4);
+      const secretForHash = hasPassword ? password! : nanoid(32);
       const passwordHash = await argon2.hash(secretForHash, {
         type: argon2.argon2id,
         memoryCost: 19456,
@@ -604,8 +605,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
       const created = await withTransaction(async (conn) => {
         const [roomRes] = await conn.query<ResultSetHeader>(
-          "INSERT INTO rooms (slug, name, room_type, password_hash, max_members) VALUES (?, ?, 'group', ?, 50)",
-          [slug, groupName, passwordHash]
+          "INSERT INTO rooms (slug, name, room_type, password_hash, password_enabled, max_members) VALUES (?, ?, 'group', ?, ?, 50)",
+          [slug, groupName, passwordHash, hasPassword ? 1 : 0]
         );
         const roomId = roomRes.insertId;
 
@@ -771,7 +772,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const slug = slugCheck.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.creator_member_id, r.created_at,
+      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.password_enabled, r.creator_member_id, r.created_at,
               (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
        FROM rooms r
        WHERE r.slug = ?
@@ -869,12 +870,35 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         )
     );
     const canLinkAccount = Boolean(ecoUser && !myEmail && !emailTakenByOther);
-    const members = memberRows.map((m) => ({
-      id: Number(m.id),
-      name: String(m.name),
-      joinedAt: m.joined_at,
-      lastSeenAt: m.last_seen_at,
-    }));
+    // Load caller's saved contact names so group member list displays saved names where available
+    const contactsMap = new Map<string, string>();
+    if (ecoUser) {
+      const [cRows] = await pool.query<RowDataPacket[]>(
+        'SELECT contact_email, saved_name FROM user_contacts WHERE owner_email = ?',
+        [ecoUser.email]
+      );
+      for (const cr of cRows) {
+        contactsMap.set(normalizeEmail(String(cr.contact_email)), String(cr.saved_name));
+      }
+    }
+
+    const members = memberRows.map((m) => {
+      const mEmail = m.email ? normalizeEmail(String(m.email)) : null;
+      const isVerified = Boolean(mEmail && m.spent_user_id);
+      const savedName = mEmail ? contactsMap.get(mEmail) || null : null;
+      return {
+        id: Number(m.id),
+        name: String(m.name),
+        displayName: savedName || String(m.name),
+        email: mEmail,
+        savedName,
+        emailVerified: isVerified,
+        isAdmin: creatorMemberId !== null && Number(m.id) === creatorMemberId,
+        isMe: Number(m.id) === verified.memberId,
+        joinedAt: m.joined_at,
+        lastSeenAt: m.last_seen_at,
+      };
+    });
 
     const [prefRows] = await pool.query<RowDataPacket[]>(
       'SELECT lock_mode, is_pinned, is_muted FROM member_preferences WHERE room_id = ? AND member_id = ? LIMIT 1',
@@ -922,6 +946,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         memberCount,
         maxMembers,
         allowExtraMembers,
+        passwordEnabled: Number(roomRow.password_enabled ?? 1) === 1,
         isFull,
         isCreator,
         lockMode,
@@ -1026,7 +1051,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const { memberName, password } = parsed.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      'SELECT id, slug, name, password_hash FROM rooms WHERE slug = ? LIMIT 1',
+      'SELECT id, slug, name, password_hash, password_enabled FROM rooms WHERE slug = ? LIMIT 1',
       [slug]
     );
     if (roomRows.length === 0) {
@@ -1035,9 +1060,16 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     }
 
     const room = roomRows[0];
-    const validPassword = await argon2.verify(String(room.password_hash), password);
-    if (!validPassword) {
-      res.status(401).json({ error: 'Incorrect password' });
+    const passwordRequired = Number(room.password_enabled ?? 1) === 1;
+    if (passwordRequired) {
+      const validPassword = await argon2.verify(String(room.password_hash), password);
+      if (!validPassword) {
+        res.status(401).json({ error: 'Incorrect password' });
+        return;
+      }
+    } else if (!ecoUser) {
+      // Passwordless groups require a verified Spent App account
+      res.status(401).json({ error: 'Please sign in with Spent App to join this group.' });
       return;
     }
 
@@ -1322,6 +1354,266 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
   }));
+
+  // Admin: remove a member from a group (blocked on private 1-to-1 chats)
+  router.delete(
+    '/:slug/members/:memberId',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const targetId = Number(req.params.memberId);
+      if (!Number.isFinite(targetId) || targetId <= 0) {
+        res.status(400).json({ error: 'Invalid member ID' });
+        return;
+      }
+      if (targetId === auth.memberId) {
+        res.status(400).json({ error: 'You cannot remove yourself from here.' });
+        return;
+      }
+
+      try {
+        const result = await withTransaction(async (conn) => {
+          const [roomRows] = await conn.query<RowDataPacket[]>(
+            'SELECT id, slug, room_type, max_members, creator_member_id FROM rooms WHERE id = ? FOR UPDATE',
+            [auth.roomId]
+          );
+          if (roomRows.length === 0) throw new Error('ROOM_NOT_FOUND');
+          const roomRow = roomRows[0];
+          if (String(roomRow.room_type) === 'direct') throw new Error('DIRECT_FORBIDDEN');
+
+          let creatorId =
+            roomRow.creator_member_id !== null && roomRow.creator_member_id !== undefined
+              ? Number(roomRow.creator_member_id)
+              : null;
+          if (creatorId === null) {
+            const [first] = await conn.query<RowDataPacket[]>(
+              'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC LIMIT 1',
+              [auth.roomId]
+            );
+            creatorId = first[0] ? Number(first[0].id) : null;
+          }
+          if (creatorId !== auth.memberId) throw new Error('NOT_ADMIN');
+
+          const [targetRows] = await conn.query<RowDataPacket[]>(
+            'SELECT id, name FROM members WHERE id = ? AND room_id = ? LIMIT 1',
+            [targetId, auth.roomId]
+          );
+          if (targetRows.length === 0) throw new Error('MEMBER_NOT_FOUND');
+          const targetName = String(targetRows[0].name);
+
+          await conn.query('DELETE FROM members WHERE id = ? AND room_id = ?', [
+            targetId,
+            auth.roomId,
+          ]);
+
+          const [cntRows] = await conn.query<RowDataPacket[]>(
+            'SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?',
+            [auth.roomId]
+          );
+          const memberCount = Number(cntRows[0].cnt);
+          const maxMembers = Number(roomRow.max_members || 20);
+
+          const sysBody = encryptMessageBody(`${auth.memberName} removed ${targetName}`);
+          const [sysRes] = await conn.query<ResultSetHeader>(
+            `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+             VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+            [
+              auth.roomId,
+              auth.memberId,
+              `sys-rem-${nanoid(10)}`,
+              sysBody.bodyEnc,
+              sysBody.iv,
+              sysBody.tag,
+            ]
+          );
+
+          return {
+            removedName: targetName,
+            memberCount,
+            maxMembers,
+            allowExtraMembers: maxMembers > Math.max(DEFAULT_MAX_MEMBERS, memberCount),
+            systemMessageId: sysRes.insertId,
+          };
+        });
+
+        if (hooks.onRoomUpdated) {
+          await hooks.onRoomUpdated(
+            auth.roomSlug,
+            {
+              maxMembers: result.maxMembers,
+              allowExtraMembers: result.allowExtraMembers,
+              memberCount: result.memberCount,
+            },
+            result.systemMessageId
+          );
+        }
+
+        res.json({ ok: true, removedId: targetId, memberCount: result.memberCount });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'NOT_ADMIN') {
+          res.status(403).json({ error: 'Only the group admin can remove members.' });
+          return;
+        }
+        if (err instanceof Error && err.message === 'DIRECT_FORBIDDEN') {
+          res.status(403).json({ error: 'Cannot remove members from a private 1-to-1 chat.' });
+          return;
+        }
+        if (err instanceof Error && err.message === 'MEMBER_NOT_FOUND') {
+          res.status(404).json({ error: 'Member not found in this group.' });
+          return;
+        }
+        if (err instanceof Error && err.message === 'ROOM_NOT_FOUND') {
+          res.status(404).json({ error: 'Room not found.' });
+          return;
+        }
+        throw err;
+      }
+    })
+  );
+
+  // Admin: add/invite a member by email to a group (blocked on private 1-to-1 chats)
+  router.post(
+    '/:slug/members',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const rawEmail = typeof req.body?.email === 'string' ? normalizeEmail(req.body.email) : '';
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, slug, room_type, creator_member_id FROM rooms WHERE id = ? LIMIT 1',
+        [auth.roomId]
+      );
+      if (roomRows.length === 0) {
+        res.status(404).json({ error: 'Group not found.' });
+        return;
+      }
+      if (String(roomRows[0].room_type) === 'direct') {
+        res.status(403).json({ error: 'Cannot add members to a private 1-to-1 chat.' });
+        return;
+      }
+      let creatorId =
+        roomRows[0].creator_member_id !== null && roomRows[0].creator_member_id !== undefined
+          ? Number(roomRows[0].creator_member_id)
+          : null;
+      if (creatorId === null) {
+        const [first] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC LIMIT 1',
+          [auth.roomId]
+        );
+        creatorId = first[0] ? Number(first[0].id) : null;
+      }
+      if (creatorId !== auth.memberId) {
+        res.status(403).json({ error: 'Only the group admin can add members.' });
+        return;
+      }
+
+      const [already] = await pool.query<RowDataPacket[]>(
+        'SELECT id FROM members WHERE room_id = ? AND email = ? LIMIT 1',
+        [auth.roomId, rawEmail]
+      );
+      if (already.length > 0) {
+        res.status(409).json({ error: 'This email is already in the group.' });
+        return;
+      }
+
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      const token = nanoid(24);
+      await pool.query(
+        `INSERT INTO room_invites (room_id, invited_email, invited_by_email, invite_token)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE invite_token = VALUES(invite_token), accepted_at = NULL`,
+        [auth.roomId, rawEmail, ecoUser?.email ?? null, token]
+      );
+
+      const sysBody = encryptMessageBody(`${auth.memberName} invited ${rawEmail} to the group`);
+      await pool.query(
+        `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+         VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+        [auth.roomId, auth.memberId, `sys-add-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
+      );
+
+      res.status(201).json({
+        ok: true,
+        invitedEmail: rawEmail,
+        shareUrl: `${config.APP_URL.replace(/\/$/, '')}/i/${token}`,
+      });
+    })
+  );
+
+  // Admin: add, change, or remove the group password anytime
+  router.patch(
+    '/:slug/password',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const enabled = Boolean(req.body?.enabled);
+      const newPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, room_type, creator_member_id FROM rooms WHERE id = ? LIMIT 1',
+        [auth.roomId]
+      );
+      if (roomRows.length === 0) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+      if (String(roomRows[0].room_type) === 'direct') {
+        res.status(403).json({ error: 'Private 1-to-1 chats do not use join passwords.' });
+        return;
+      }
+      let creatorId =
+        roomRows[0].creator_member_id !== null && roomRows[0].creator_member_id !== undefined
+          ? Number(roomRows[0].creator_member_id)
+          : null;
+      if (creatorId === null) {
+        const [first] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM members WHERE room_id = ? ORDER BY id ASC LIMIT 1',
+          [auth.roomId]
+        );
+        creatorId = first[0] ? Number(first[0].id) : null;
+      }
+      if (creatorId !== auth.memberId) {
+        res.status(403).json({ error: 'Only the group admin can change the group password.' });
+        return;
+      }
+
+      if (enabled && newPassword.length < 4) {
+        res.status(400).json({ error: 'Password must be at least 4 characters.' });
+        return;
+      }
+
+      const secretForHash = enabled ? newPassword : nanoid(32);
+      const passwordHash = await argon2.hash(secretForHash, {
+        type: argon2.argon2id,
+        memoryCost: 19456,
+        timeCost: 2,
+        parallelism: 1,
+      });
+
+      await pool.query('UPDATE rooms SET password_hash = ?, password_enabled = ? WHERE id = ?', [
+        passwordHash,
+        enabled ? 1 : 0,
+        auth.roomId,
+      ]);
+
+      const sysBody = encryptMessageBody(
+        enabled
+          ? `${auth.memberName} updated the group password`
+          : `${auth.memberName} removed the group password`
+      );
+      await pool.query(
+        `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+         VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+        [auth.roomId, auth.memberId, `sys-pwd-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
+      );
+
+      res.json({ ok: true, passwordEnabled: enabled });
+    })
+  );
 
   router.patch(
     '/:slug/preferences',

@@ -1872,8 +1872,14 @@ export function ChatRoom({
             roomMaxMembers > 2
           }
           lockMode={initialInfo.room.lockMode}
+          passwordEnabled={initialInfo.room.passwordEnabled ?? true}
           allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
+          onMembersChanged={(nextMembers) => setMembers(nextMembers)}
+          onOpenDirectChat={(directSlug) => {
+            window.history.pushState({}, '', `/r/${directSlug}`);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
           onClose={() => {
             setSettingsOpen(false);
             setHighlightPushOnOpen(false);

@@ -97,6 +97,7 @@ export interface RoomInfoResponse {
     memberCount: number;
     maxMembers?: number;
     allowExtraMembers?: boolean;
+    passwordEnabled?: boolean;
     isFull: boolean;
     isCreator?: boolean;
     lockMode?: LockMode;
@@ -127,6 +128,7 @@ export interface CreateRoomResult {
     memberCount: number;
     maxMembers?: number;
     allowExtraMembers?: boolean;
+    passwordEnabled?: boolean;
     isFull: boolean;
     isCreator?: boolean;
   };
@@ -389,6 +391,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  removeRoomMember: (slug: string, memberId: number) =>
+    apiFetch<{ ok: boolean; removedId: number; memberCount: number }>(
+      `/api/rooms/${encodeURIComponent(slug)}/members/${memberId}`,
+      { method: 'DELETE' }
+    ),
+
+  addRoomMember: (slug: string, email: string) =>
+    apiFetch<{ ok: boolean; invitedEmail: string; shareUrl: string }>(
+      `/api/rooms/${encodeURIComponent(slug)}/members`,
+      { method: 'POST', body: JSON.stringify({ email }) }
+    ),
+
+  updateRoomPassword: (slug: string, payload: { enabled: boolean; password?: string }) =>
+    apiFetch<{ ok: boolean; passwordEnabled: boolean }>(
+      `/api/rooms/${encodeURIComponent(slug)}/password`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
 
   updateRoomSettings: (slug: string, payload: { allowExtraMembers: boolean }) =>
     apiFetch<{

@@ -53,6 +53,12 @@ export interface UploadMediaPayload {
 export interface MemberSummary {
   id: number;
   name: string;
+  displayName?: string;
+  email?: string | null;
+  savedName?: string | null;
+  emailVerified?: boolean;
+  isAdmin?: boolean;
+  isMe?: boolean;
   joinedAt?: string;
   lastSeenAt?: string | null;
 }

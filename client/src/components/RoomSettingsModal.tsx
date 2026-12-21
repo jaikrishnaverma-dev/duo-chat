@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { MemberSummary } from '../lib/types';
 import {
@@ -38,12 +38,15 @@ interface RoomSettingsModalProps {
   members?: MemberSummary[];
   maxMembers?: number;
   allowExtraMembers?: boolean;
+  passwordEnabled?: boolean;
   lockMode?: 'auto' | 'always' | 'never';
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
   onPushSubscribed?: () => void;
+  onMembersChanged?: (members: MemberSummary[]) => void;
+  onOpenDirectChat?: (slug: string) => void;
   onRoomSettingsUpdated?: (update: {
     maxMembers: number;
     allowExtraMembers: boolean;
@@ -60,19 +63,174 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   roomType = 'flexible',
   isGroup = false,
   isCreator = false,
-  members = [],
+  members: initialMembers = [],
   maxMembers = 2,
   allowExtraMembers = false,
+  passwordEnabled: initialPasswordEnabled = true,
   lockMode: initialLockMode = 'auto',
   highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
   onPushSubscribed,
+  onMembersChanged,
+  onOpenDirectChat,
   onRoomSettingsUpdated,
 }) => {
+  const [members, setMembers] = useState<MemberSummary[]>(initialMembers);
+  useEffect(() => {
+    setMembers(initialMembers);
+  }, [initialMembers]);
+
   const [lockMode, setLockMode] = useState<'auto' | 'always' | 'never'>(initialLockMode);
   const [prefBusy, setPrefBusy] = useState(false);
+
+  // Member actions sheet (tap opens 1-to-1 chat; long-press / ⋮ opens options)
+  const [selectedMember, setSelectedMember] = useState<MemberSummary | null>(null);
+  const [memberBusy, setMemberBusy] = useState(false);
+  const [memberMsg, setMemberMsg] = useState<string | null>(null);
+  const longPressRef = useRef<number | null>(null);
+
+  // Admin: Add member by email
+  const [addEmail, setAddEmail] = useState('');
+  const [addingMember, setAddingMember] = useState(false);
+
+  // Admin: Group password toggle / set / remove
+  const [passwordEnabled, setPasswordEnabled] = useState(initialPasswordEnabled);
+  const [showPwdForm, setShowPwdForm] = useState(false);
+  const [newGroupPwd, setNewGroupPwd] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState<string | null>(null);
+
+  const handleDirectMessage = async (m: MemberSummary) => {
+    if (!m.email) {
+      setSelectedMember(m);
+      return;
+    }
+    setMemberBusy(true);
+    setCapError(null);
+    try {
+      const res = await api.createDirectChat({
+        email: m.email,
+        memberName,
+        label: m.savedName || m.name,
+      });
+      setSelectedMember(null);
+      onClose();
+      if (onOpenDirectChat) {
+        onOpenDirectChat(res.room.slug);
+      } else {
+        window.history.pushState({}, '', `/r/${res.room.slug}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not open 1-to-1 chat.');
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleSaveMemberContact = async (m: MemberSummary) => {
+    if (!m.email) return;
+    const entered = window.prompt(`Save a name for ${m.email}:`, m.savedName || m.name);
+    if (entered === null || !entered.trim()) return;
+    setMemberBusy(true);
+    try {
+      const res = await api.saveContact({ email: m.email, name: entered.trim() });
+      const updated = members.map((x) =>
+        x.id === m.id ? { ...x, savedName: res.savedName, displayName: res.savedName } : x
+      );
+      setMembers(updated);
+      onMembersChanged?.(updated);
+      setSelectedMember(null);
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleRemoveMember = async (m: MemberSummary) => {
+    if (
+      !window.confirm(
+        `Remove ${m.displayName || m.name} from this group? This will also remove their messages from the group.`
+      )
+    )
+      return;
+    setMemberBusy(true);
+    setCapError(null);
+    try {
+      await api.removeRoomMember(slug, m.id);
+      const next = members.filter((x) => x.id !== m.id);
+      setMembers(next);
+      onMembersChanged?.(next);
+      onRoomSettingsUpdated?.({
+        maxMembers,
+        allowExtraMembers,
+        memberCount: next.length,
+      });
+      setSelectedMember(null);
+      setMemberMsg(`Removed ${m.displayName || m.name}`);
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not remove member.');
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addEmail.trim()) return;
+    setAddingMember(true);
+    setCapError(null);
+    setMemberMsg(null);
+    try {
+      const res = await api.addRoomMember(slug, addEmail.trim());
+      setAddEmail('');
+      setMemberMsg(`Invited ${res.invitedEmail}! They'll see this group when they sign in.`);
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not invite member.');
+    } finally {
+      setAddingMember(false);
+    }
+  };
+
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newGroupPwd.trim().length < 4) {
+      setCapError('Password must be at least 4 characters.');
+      return;
+    }
+    setPwdBusy(true);
+    setCapError(null);
+    setPwdMsg(null);
+    try {
+      await api.updateRoomPassword(slug, { enabled: true, password: newGroupPwd.trim() });
+      setPasswordEnabled(true);
+      setNewGroupPwd('');
+      setShowPwdForm(false);
+      setPwdMsg('Group password updated.');
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not update password.');
+    } finally {
+      setPwdBusy(false);
+    }
+  };
+
+  const handleRemovePassword = async () => {
+    if (!window.confirm('Remove the join password for this group? Anyone invited via email can join directly.')) return;
+    setPwdBusy(true);
+    setCapError(null);
+    setPwdMsg(null);
+    try {
+      await api.updateRoomPassword(slug, { enabled: false });
+      setPasswordEnabled(false);
+      setShowPwdForm(false);
+      setPwdMsg('Group password removed.');
+    } catch (err) {
+      setCapError(err instanceof Error ? err.message : 'Could not remove password.');
+    } finally {
+      setPwdBusy(false);
+    }
+  };
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
@@ -465,15 +623,174 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           </div>
 
           {members.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {members.map((m) => (
-                <span
-                  key={m.id}
-                  className="px-2.5 py-0.5 rounded-full text-xs bg-black/5 dark:bg-white/10 text-stone-700 dark:text-stone-200"
-                >
-                  {m.name}
+            <div className="divide-y divide-stone-200/60 dark:divide-white/10 rounded-xl bg-white/60 dark:bg-surface-card/70 overflow-hidden">
+              {members.map((m) => {
+                const label = m.displayName || m.savedName || m.name;
+                return (
+                  <div
+                    key={m.id}
+                    className="flex items-center gap-2.5 px-2.5 py-2 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] select-none"
+                    onTouchStart={() => {
+                      if (longPressRef.current) window.clearTimeout(longPressRef.current);
+                      longPressRef.current = window.setTimeout(() => {
+                        setSelectedMember(m);
+                      }, 450);
+                    }}
+                    onTouchEnd={() => {
+                      if (longPressRef.current) {
+                        window.clearTimeout(longPressRef.current);
+                        longPressRef.current = null;
+                      }
+                    }}
+                    onTouchMove={() => {
+                      if (longPressRef.current) {
+                        window.clearTimeout(longPressRef.current);
+                        longPressRef.current = null;
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSelectedMember(m);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => (m.isMe ? setSelectedMember(m) : handleDirectMessage(m))}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                    >
+                      <span
+                        className={`w-9 h-9 rounded-full flex items-center justify-center font-semibold text-xs shrink-0 ${
+                          m.emailVerified
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-stone-200 dark:bg-white/10 text-stone-600 dark:text-stone-300'
+                        }`}
+                      >
+                        {label.slice(0, 1).toUpperCase()}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className="text-xs font-semibold truncate">{label}</span>
+                          {m.isMe && (
+                            <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[9px] font-semibold">
+                              You
+                            </span>
+                          )}
+                          {m.isAdmin && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-300 text-[9px] font-bold uppercase">
+                              Admin
+                            </span>
+                          )}
+                          {m.emailVerified && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-semibold"
+                              title="Verified Spent App email"
+                            >
+                              ✓ Verified
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-stone-500 dark:text-stone-400 truncate">
+                          {m.email || 'Unverified / legacy member'}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Options for ${label}`}
+                      onClick={() => setSelectedMember(m)}
+                      className="min-w-[30px] min-h-[30px] rounded-full flex items-center justify-center text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                    >
+                      <span className="text-base leading-none">⋮</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="text-[10px] text-stone-500 dark:text-stone-400">
+            Tap a member to open 1-to-1 chat · Long-press or tap ⋮ for options.
+          </p>
+
+          {memberMsg && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 rounded-xl px-2.5 py-1.5">
+              {memberMsg}
+            </p>
+          )}
+
+          {/* Admin: Add member by email */}
+          {isCreator && roomType !== 'direct' && (
+            <form onSubmit={handleAddMember} className="pt-2 border-t border-stone-200/70 dark:border-white/10 flex items-center gap-2">
+              <input
+                type="email"
+                value={addEmail}
+                onChange={(e) => setAddEmail(e.target.value)}
+                placeholder="Add member email..."
+                className="flex-1 min-w-0 min-h-[36px] px-3 rounded-xl bg-white dark:bg-surface-card text-xs border border-stone-200 dark:border-white/10"
+              />
+              <button
+                type="submit"
+                disabled={addingMember || !addEmail.trim()}
+                className="px-3 min-h-[36px] rounded-xl bg-violet-600 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+              >
+                {addingMember ? '…' : '+ Add'}
+              </button>
+            </form>
+          )}
+
+          {/* Admin: Add / Change / Remove Group Password */}
+          {isCreator && roomType !== 'direct' && (
+            <div className="pt-2 border-t border-stone-200/70 dark:border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-stone-700 dark:text-stone-300">
+                  Group password:{' '}
+                  <strong className={passwordEnabled ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                    {passwordEnabled ? 'Required' : 'None'}
+                  </strong>
                 </span>
-              ))}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pwdBusy}
+                    onClick={() => setShowPwdForm((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-black/5 dark:bg-white/10 text-[11px] font-semibold"
+                  >
+                    {passwordEnabled ? 'Change' : 'Add password'}
+                  </button>
+                  {passwordEnabled && (
+                    <button
+                      type="button"
+                      disabled={pwdBusy}
+                      onClick={handleRemovePassword}
+                      className="px-2.5 py-1 rounded-lg bg-red-500/10 text-red-500 text-[11px] font-semibold"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+              {showPwdForm && (
+                <form onSubmit={handleSetPassword} className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    required
+                    minLength={4}
+                    value={newGroupPwd}
+                    onChange={(e) => setNewGroupPwd(e.target.value)}
+                    placeholder="New password (min 4 chars)"
+                    className="flex-1 min-w-0 min-h-[36px] px-3 rounded-xl bg-white dark:bg-surface-card text-xs border border-stone-200 dark:border-white/10"
+                  />
+                  <button
+                    type="submit"
+                    disabled={pwdBusy}
+                    className="px-3 min-h-[36px] rounded-xl bg-accent text-white text-xs font-semibold shrink-0"
+                  >
+                    Save
+                  </button>
+                </form>
+              )}
+              {pwdMsg && <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{pwdMsg}</p>}
             </div>
           )}
 
@@ -525,6 +842,78 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Member Action Sheet (long-press or ⋮ on any member row) */}
+      {selectedMember && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSelectedMember(null)}
+        >
+          <div
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-surface-lightCard dark:bg-surface-card border border-stone-200 dark:border-white/10 p-5 space-y-2.5 safe-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="pb-2 border-b border-stone-200/70 dark:border-white/10 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-bold flex items-center gap-1.5 flex-wrap">
+                  <span className="truncate">{selectedMember.displayName || selectedMember.name}</span>
+                  {selectedMember.emailVerified && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-semibold">
+                      ✓ Verified
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-stone-500 truncate">
+                  {selectedMember.email || 'No linked email yet'}
+                </div>
+              </div>
+              <button type="button" onClick={() => setSelectedMember(null)} className="p-1 text-stone-400">
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!selectedMember.isMe && selectedMember.email && (
+              <>
+                <button
+                  type="button"
+                  disabled={memberBusy}
+                  onClick={() => handleDirectMessage(selectedMember)}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  Message directly (1-to-1)
+                </button>
+                <button
+                  type="button"
+                  disabled={memberBusy}
+                  onClick={() => handleSaveMemberContact(selectedMember)}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-stone-100 dark:bg-surface-elevated text-xs font-semibold"
+                >
+                  {selectedMember.savedName ? 'Edit saved contact name' : 'Save contact name'}
+                </button>
+              </>
+            )}
+
+            {isCreator && !selectedMember.isMe && roomType !== 'direct' && (
+              <button
+                type="button"
+                disabled={memberBusy}
+                onClick={() => handleRemoveMember(selectedMember)}
+                className="w-full min-h-[42px] px-4 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-500 text-xs font-semibold"
+              >
+                Remove from group
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSelectedMember(null)}
+              className="w-full min-h-[38px] rounded-xl text-xs text-stone-500"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
