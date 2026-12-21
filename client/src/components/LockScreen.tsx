@@ -26,6 +26,22 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetSent, setResetSent] = useState<string | null>(null);
+
+  const handleForgotPin = async () => {
+    setError(null);
+    setResetSent(null);
+    setResetBusy(true);
+    try {
+      const res = await api.requestPinReset();
+      setResetSent(`Reset link sent to ${res.maskedEmail}. Check your inbox (valid 20 min).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset email.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
   const [bioAvailable, setBioAvailable] = useState(false);
   const [hasBioCred, setHasBioCred] = useState(() => Boolean(getBiometricCredentialId(slug)));
   const [offerBioSetup, setOfferBioSetup] = useState(false);
@@ -178,6 +194,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   {error}
                 </p>
               )}
+              {resetSent && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 px-1 text-center">
+                  {resetSent}
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={checking || pin.length < 4}
@@ -188,6 +209,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 } disabled:opacity-50`}
               >
                 {checking ? 'Checking...' : 'Unlock with PIN'}
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={handleForgotPin}
+                className="w-full text-center text-xs font-medium text-accent hover:underline pt-1 disabled:opacity-60"
+              >
+                {resetBusy ? 'Sending reset link...' : 'Forgot PIN? Reset via email'}
               </button>
             </form>
 

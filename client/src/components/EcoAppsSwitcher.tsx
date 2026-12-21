@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, EcoLauncherApp } from '../lib/api';
 
-const FALLBACK_APPS: EcoLauncherApp[] = [
+export const FALLBACK_ECO_APPS: EcoLauncherApp[] = [
   {
     app_key: 'spent',
     display_name: 'Spent App',
@@ -35,9 +35,70 @@ function badgeColor(key: string): string {
   return 'bg-stone-600 text-white';
 }
 
+export function EcoAppsGrid({
+  apps,
+  currentAppKey = 'duo',
+  onSelect,
+}: {
+  apps: EcoLauncherApp[];
+  currentAppKey?: string;
+  onSelect?: () => void;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-1.5">
+      {apps.map((app) => {
+        const isCurrent = app.app_key === currentAppKey;
+        const inner = (
+          <>
+            {app.logo_url ? (
+              <img
+                src={app.logo_url}
+                alt={app.display_name}
+                className="w-9 h-9 rounded-xl object-contain bg-white p-1 border border-stone-200/70"
+              />
+            ) : (
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm ${badgeColor(app.icon_key)}`}
+              >
+                {app.display_name.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span className="mt-1.5 text-[11px] font-medium truncate w-full text-center">
+              {app.display_name}
+            </span>
+          </>
+        );
+
+        if (isCurrent) {
+          return (
+            <div
+              key={app.app_key}
+              onClick={onSelect}
+              className="flex flex-col items-center p-2 rounded-xl border border-accent/60 bg-accent/10 cursor-default"
+            >
+              {inner}
+            </div>
+          );
+        }
+
+        return (
+          <a
+            key={app.app_key}
+            href={app.app_url}
+            onClick={onSelect}
+            className="flex flex-col items-center p-2 rounded-xl border border-stone-200/60 dark:border-white/10 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors"
+          >
+            {inner}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
 export function EcoAppsSwitcher({ currentAppKey = 'duo' }: { currentAppKey?: string }) {
   const [open, setOpen] = useState(false);
-  const [apps, setApps] = useState<EcoLauncherApp[]>(FALLBACK_APPS);
+  const [apps, setApps] = useState<EcoLauncherApp[]>(FALLBACK_ECO_APPS);
   const [loaded, setLoaded] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -101,61 +162,14 @@ export function EcoAppsSwitcher({ currentAppKey = 'duo' }: { currentAppKey?: str
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-lightCard dark:bg-surface-card border border-stone-200 dark:border-white/10 shadow-xl p-3 z-50">
+        <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-white dark:bg-[#1E182B] border border-stone-200 dark:border-white/15 shadow-2xl p-3 z-50">
           <div className="flex items-center justify-between mb-2.5 px-1">
             <span className="text-xs font-semibold">Apptiva Apps</span>
             <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-accent/10 text-accent">
               Single Login
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {apps.map((app) => {
-              const isCurrent = app.app_key === currentAppKey;
-              const inner = (
-                <>
-                  {app.logo_url ? (
-                    <img
-                      src={app.logo_url}
-                      alt={app.display_name}
-                      className="w-9 h-9 rounded-xl object-contain bg-white p-1 border border-stone-200/70"
-                    />
-                  ) : (
-                    <span
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm ${badgeColor(app.icon_key)}`}
-                    >
-                      {app.display_name.slice(0, 1).toUpperCase()}
-                    </span>
-                  )}
-                  <span className="mt-1.5 text-[11px] font-medium truncate w-full text-center">
-                    {app.display_name}
-                  </span>
-                </>
-              );
-
-              if (isCurrent) {
-                return (
-                  <div
-                    key={app.app_key}
-                    onClick={() => setOpen(false)}
-                    className="flex flex-col items-center p-2 rounded-xl border border-accent/60 bg-accent/10 cursor-default"
-                  >
-                    {inner}
-                  </div>
-                );
-              }
-
-              return (
-                <a
-                  key={app.app_key}
-                  href={app.app_url}
-                  onClick={() => setOpen(false)}
-                  className="flex flex-col items-center p-2 rounded-xl border border-transparent hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                >
-                  {inner}
-                </a>
-              );
-            })}
-          </div>
+          <EcoAppsGrid apps={apps} currentAppKey={currentAppKey} onSelect={() => setOpen(false)} />
         </div>
       )}
     </div>

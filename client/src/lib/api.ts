@@ -383,6 +383,17 @@ export const api = {
       body: JSON.stringify({ pin }),
     }),
 
+  requestPinReset: () =>
+    apiFetch<{ ok: boolean; maskedEmail: string }>('/api/pin/request-reset', {
+      method: 'POST',
+    }),
+
+  confirmPinReset: (token: string, newPin: string) =>
+    apiFetch<{ ok: boolean; maskedEmail: string }>('/api/pin/confirm-reset', {
+      method: 'POST',
+      body: JSON.stringify({ token, newPin }),
+    }),
+
   updateRoomPreferences: (
     slug: string,
     payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean; pin?: string }

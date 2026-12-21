@@ -13,6 +13,7 @@ import { WhatsAppHome } from './components/WhatsAppHome';
 import { InviteGate } from './components/InviteGate';
 import { NewGroupPage } from './components/NewGroupPage';
 import { AiAssistantPage } from './components/AiAssistantPage';
+import { ResetPinPage } from './components/ResetPinPage';
 import {
   CloseIcon,
   LockIcon,
@@ -51,6 +52,11 @@ function getInviteTokenFromPath(pathname: string): string | null {
   return match ? match[1] : null;
 }
 
+function getResetPinTokenFromPath(pathname: string): string | null {
+  const match = pathname.match(/^\/reset-pin\/([A-Za-z0-9_-]{16,128})\/?$/);
+  return match ? match[1] : null;
+}
+
 export function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('duo_theme');
@@ -60,6 +66,9 @@ export function App() {
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     getInviteTokenFromPath(window.location.pathname)
+  );
+  const [resetPinToken, setResetPinToken] = useState<string | null>(() =>
+    getResetPinTokenFromPath(window.location.pathname)
   );
   const [isNewGroupPage, setIsNewGroupPage] = useState<boolean>(
     () => window.location.pathname === '/new-group'
@@ -187,6 +196,7 @@ export function App() {
     const onPopState = () => {
       setSlug(getSlugFromPath(window.location.pathname));
       setInviteToken(getInviteTokenFromPath(window.location.pathname));
+      setResetPinToken(getResetPinTokenFromPath(window.location.pathname));
       setIsNewGroupPage(window.location.pathname === '/new-group');
       setIsAiPage(window.location.pathname === '/ai');
     };
@@ -198,6 +208,7 @@ export function App() {
     window.history.pushState({}, '', path);
     setSlug(getSlugFromPath(path));
     setInviteToken(getInviteTokenFromPath(path));
+    setResetPinToken(getResetPinTokenFromPath(path));
     setIsNewGroupPage(path === '/new-group');
     setIsAiPage(path === '/ai');
   };
@@ -219,7 +230,9 @@ export function App() {
 
   return (
     <div className="app-dvh flex flex-col bg-surface-light text-stone-900 dark:bg-surface-dark dark:text-stone-100">
-      {isAiPage ? (
+      {resetPinToken ? (
+        <ResetPinPage token={resetPinToken} onDone={() => navigate('/')} />
+      ) : isAiPage ? (
         <AiAssistantPage ecoUser={ecoUser} onBack={() => navigate('/')} />
       ) : isNewGroupPage ? (
         <NewGroupPage

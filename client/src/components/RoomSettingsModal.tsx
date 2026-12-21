@@ -985,7 +985,13 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                 onLockChanged?.(false);
                 setLockMsg('Chat unlocked for you.');
               } catch (err) {
-                setLockMsg(err instanceof Error ? err.message : 'Could not unlock chat.');
+                const code = (err as { code?: string })?.code;
+                if (code === 'PIN_VERIFY_REQUIRED') {
+                  setHasPin(true);
+                  setPinModal({ mode: 'verify', action: 'unlock-chat' });
+                } else {
+                  setLockMsg(err instanceof Error ? err.message : 'Could not unlock chat.');
+                }
               } finally {
                 setPrefBusy(false);
               }

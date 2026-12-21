@@ -26,6 +26,22 @@ export const PinModal: React.FC<PinModalProps> = ({
   const [confirmPin, setConfirmPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetSent, setResetSent] = useState<string | null>(null);
+
+  const handleForgotPin = async () => {
+    setError(null);
+    setResetSent(null);
+    setResetBusy(true);
+    try {
+      const res = await api.requestPinReset();
+      setResetSent(`Reset link sent to ${res.maskedEmail}. Check your inbox (valid 20 min).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset email.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const sanitize = (v: string) => v.replace(/\D/g, '').slice(0, 6);
 
@@ -206,6 +222,12 @@ export const PinModal: React.FC<PinModalProps> = ({
             </p>
           )}
 
+          {resetSent && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 px-1">
+              {resetSent}
+            </p>
+          )}
+
           <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
@@ -222,6 +244,17 @@ export const PinModal: React.FC<PinModalProps> = ({
               {busy ? 'Checking...' : submitLabel}
             </button>
           </div>
+
+          {(mode === 'verify' || mode === 'change') && (
+            <button
+              type="button"
+              disabled={resetBusy}
+              onClick={handleForgotPin}
+              className="w-full text-center text-xs font-medium text-accent hover:underline pt-1 disabled:opacity-60"
+            >
+              {resetBusy ? 'Sending reset link...' : 'Forgot PIN? Reset via email'}
+            </button>
+          )}
         </form>
       </div>
     </div>

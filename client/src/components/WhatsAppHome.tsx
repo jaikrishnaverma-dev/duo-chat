@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
+  EcoLauncherApp,
   EcoUser,
   LockMode,
   MyRoomSummary,
@@ -8,7 +9,7 @@ import {
 } from '../lib/api';
 import { formatLastSeen } from '../lib/format';
 import { PendingSharePayload, formatSharedText } from '../lib/shareTarget';
-import { EcoAppsSwitcher } from './EcoAppsSwitcher';
+import { EcoAppsGrid, FALLBACK_ECO_APPS } from './EcoAppsSwitcher';
 import { PinModal, PinModalMode } from './PinModal';
 import {
   CloseIcon,
@@ -88,7 +89,28 @@ export function WhatsAppHome({
   const [search, setSearch] = useState('');
   const [menuRoom, setMenuRoom] = useState<MyRoomSummary | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [ecoApps, setEcoApps] = useState<EcoLauncherApp[]>(FALLBACK_ECO_APPS);
+  const [appsLoaded, setAppsLoaded] = useState(false);
   const [hasPin, setHasPin] = useState(false);
+
+  useEffect(() => {
+    if (!profileOpen || appsLoaded) return;
+    let active = true;
+    api
+      .getEcoApps()
+      .then((res) => {
+        if (active && Array.isArray(res.apps) && res.apps.length > 0) {
+          setEcoApps(res.apps);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setAppsLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profileOpen, appsLoaded]);
   const [pinModal, setPinModal] = useState<null | {
     mode: PinModalMode;
     action: 'lock-after-setup' | 'unlock-room' | 'setup-only' | 'change-only';
@@ -216,6 +238,11 @@ export function WhatsAppHome({
       const code = (err as { code?: string })?.code;
       if (code === 'PIN_REQUIRED') {
         setPinModal({ mode: 'setup', action: 'lock-after-setup', slug });
+        return;
+      }
+      if (code === 'PIN_VERIFY_REQUIRED') {
+        setHasPin(true);
+        setPinModal({ mode: 'verify', action: 'unlock-room', slug, title: 'Unlock chat' });
         return;
       }
       setPinNotice(err instanceof Error ? err.message : 'Could not update chat setting.');
@@ -430,8 +457,8 @@ export function WhatsAppHome({
         if (profileOpen) setProfileOpen(false);
       }}
     >
-      {/* WhatsApp-style Compact Top Header */}
-      <header className="shrink-0 px-4 pt-3 pb-2 border-b border-stone-200/70 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md">
+      {/* WhatsApp-style Compact Top Header (z-40 so profile/apps popups always float above chat list) */}
+      <header className="relative z-40 shrink-0 px-4 pt-3 pb-2 border-b border-stone-200/70 dark:border-white/10 bg-surface-lightCard dark:bg-surface-card">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-9 h-9 rounded-2xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
@@ -456,8 +483,6 @@ export function WhatsAppHome({
               <SearchIcon className="w-5 h-5" />
             </button>
 
-            <EcoAppsSwitcher currentAppKey="duo" />
-
             <button
               type="button"
               onClick={onToggleTheme}
@@ -471,7 +496,7 @@ export function WhatsAppHome({
               <button
                 type="button"
                 onClick={() => setProfileOpen((p) => !p)}
-                aria-label="Account menu"
+                aria-label="Account and apps menu"
                 className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
                   ecoUser
                     ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
@@ -482,7 +507,7 @@ export function WhatsAppHome({
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-surface-lightCard dark:bg-surface-elevated border border-stone-200 dark:border-white/15 shadow-xl p-3 z-40">
+                <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-white dark:bg-[#1E182B] border border-stone-200 dark:border-white/15 shadow-2xl p-3.5 z-50 space-y-3">
                   {ecoUser ? (
                     <div className="space-y-2.5">
                       <div>
@@ -529,6 +554,20 @@ export function WhatsAppHome({
                       </a>
                     </div>
                   )}
+
+                  <div className="pt-2.5 border-t border-stone-200 dark:border-white/10">
+                    <div className="flex items-center justify-between mb-2 px-0.5">
+                      <span className="text-xs font-semibold">Apptiva Apps</span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-accent/10 text-accent">
+                        Single Login
+                      </span>
+                    </div>
+                    <EcoAppsGrid
+                      apps={ecoApps}
+                      currentAppKey="duo"
+                      onSelect={() => setProfileOpen(false)}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -707,7 +746,7 @@ export function WhatsAppHome({
         </div>
       </main>
 
-      {/* Floating Action Button (+) */}
+      {/* Floating Action Button (+) — offset with bottom style so safe-area padding never shifts the icon off-center */}
       <button
         type="button"
         onClick={(e) => {
@@ -716,8 +755,9 @@ export function WhatsAppHome({
           setInviteResultUrl(null);
           setSheet('menu');
         }}
+        style={{ bottom: 'calc(1.5rem + env(safe-area-inset-bottom, 0px))' }}
         aria-label="New chat or group"
-        className="fixed right-5 bottom-6 safe-bottom w-14 h-14 rounded-2xl bg-accent hover:bg-accent-hover text-white shadow-lg flex items-center justify-center z-30 transition-transform active:scale-95"
+        className="fixed right-5 w-14 h-14 p-0 rounded-2xl bg-accent hover:bg-accent-hover text-white shadow-lg flex items-center justify-center z-30 transition-transform active:scale-95"
       >
         <PlusIcon className="w-6 h-6" />
       </button>
