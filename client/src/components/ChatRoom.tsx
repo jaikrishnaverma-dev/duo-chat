@@ -502,7 +502,22 @@ export function ChatRoom({
           setOnlineMemberIds(ack.onlineMemberIds);
         }
         if (ack.members && ack.members.length > 0) {
-          setMembers(ack.members);
+          setMembers((prev) => {
+            const byId = new Map(prev.map((m) => [m.id, m]));
+            return ack.members!.map((am) => {
+              const existing = byId.get(am.id);
+              return existing
+                ? {
+                    ...existing,
+                    lastSeenAt: am.lastSeenAt ?? existing.lastSeenAt,
+                    joinedAt: am.joinedAt ?? existing.joinedAt,
+                  }
+                : {
+                    ...am,
+                    isMe: am.id === me.id,
+                  };
+            });
+          });
         } else if (ack.partner) {
           setMembers((prev) =>
             prev.some((m) => m.id === ack.partner!.id) ? prev : [...prev, ack.partner!]
