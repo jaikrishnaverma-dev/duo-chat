@@ -587,12 +587,13 @@ export async function runAiAssistantTurn(params: {
           arguments: args,
         });
         const textOut = JSON.stringify(result).slice(0, 3000);
+        const isToolErr = Boolean(result && typeof result === 'object' && result.isError === true);
         toolEvents.push({
           serverId: target.server.id,
           serverName: target.server.name,
           toolName: target.tool.name,
-          ok: true,
-          summary: `Ran ${target.tool.name}`,
+          ok: !isToolErr,
+          summary: isToolErr ? `${target.tool.name} failed` : `Ran ${target.tool.name}`,
         });
         messages.push({
           role: 'tool',
@@ -651,6 +652,7 @@ export async function answerInlineAiMention(params: {
   askerName: string;
   question: string;
   recentLines: string[];
+  taggedMessage?: { senderName: string; text: string } | null;
 }): Promise<string | null> {
   const now = Date.now();
   const last = roomAiCooldown.get(params.roomId) || 0;
@@ -660,25 +662,36 @@ export async function answerInlineAiMention(params: {
   roomAiCooldown.set(params.roomId, now);
 
   const q = params.question.trim();
-  if (!q) {
-    return 'Ask me anything after `@ai` — e.g. `@ai who is the father of India?`';
+  const hasTagged = Boolean(params.taggedMessage && params.taggedMessage.text.trim());
+  if (!q && !hasTagged) {
+    return 'Ask me anything after `@ai` — e.g. `@ai who is the father of India?` (or reply to any message with `@ai`).';
   }
+
+  const taggedBlock = hasTagged
+    ? `\nTagged/replied-to message from ${params.taggedMessage!.senderName}:\n"""\n${params.taggedMessage!.text}\n"""\n`
+    : '';
 
   const contextBlock =
     params.recentLines.length > 0
       ? `\nRecent chat context:\n${params.recentLines.slice(-6).join('\n')}\n`
       : '';
 
+  const userPrompt = hasTagged
+    ? q
+      ? `${contextBlock}${taggedBlock}${params.askerName} asks about the tagged message: ${q}`
+      : `${contextBlock}${taggedBlock}${params.askerName} tagged this message for you. Read it and reply helpfully or summarize/answer what it asks.`
+    : `${contextBlock}${params.askerName} asks: ${q}`;
+
   const res = await callOpenRouter({
     messages: [
       {
         role: 'system',
         content:
-          'You are Duo AI replying inside a chat message triggered by @ai. Give a concise, direct, accurate answer in 1–4 short lines. Do NOT pretend to have access to tasks, reminders, or MCP tools in this mode.',
+          'You are Duo AI replying inside a chat message triggered by @ai. Give a concise, direct, accurate answer in 1–4 short lines. When a message is tagged/replied to, focus directly on that tagged message. Do NOT pretend to have access to tasks, reminders, or MCP tools in this mode.',
       },
       {
         role: 'user',
-        content: `${contextBlock}${params.askerName} asks: ${q}`,
+        content: userPrompt,
       },
     ],
     maxTokens: 450,

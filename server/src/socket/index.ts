@@ -341,9 +341,41 @@ export function setupSocketServer(
           if (match) {
             const question = (match[1] || '').trim();
             (async () => {
+              // Broadcast dedicated "AI is thinking" indicator to everyone in the room
+              io.to(roomChannel).emit('ai:thinking', {
+                thinking: true,
+                askerName: auth.memberName,
+              });
               try {
-                // Emit typing cue so chat participants know AI is answering
-                io.to(roomChannel).emit('typing:update', { memberId: auth.memberId, isTyping: true });
+                let taggedMessage: { senderName: string; text: string } | null = null;
+                if (message.replyTo) {
+                  const [tagRows] = await pool.query<RowDataPacket[]>(
+                    `SELECT m.body_enc, m.iv, m.tag, m.type, m.media_caption, mb.name AS sender_name
+                     FROM messages m
+                     INNER JOIN members mb ON mb.id = m.member_id
+                     WHERE m.id = ? AND m.room_id = ? AND m.deleted_at IS NULL
+                     LIMIT 1`,
+                    [message.replyTo, auth.roomId]
+                  );
+                  if (tagRows.length > 0) {
+                    const tr = tagRows[0];
+                    let tagText = '';
+                    try {
+                      tagText = decryptMessageBody(tr.body_enc, tr.iv, tr.tag);
+                    } catch {
+                      tagText = '';
+                    }
+                    if (!tagText && tr.media_caption) {
+                      tagText = String(tr.media_caption);
+                    }
+                    if (tagText.trim()) {
+                      taggedMessage = {
+                        senderName: String(tr.sender_name || 'Member'),
+                        text: tagText.slice(0, 2000),
+                      };
+                    }
+                  }
+                }
 
                 const [ctxRows] = await pool.query<RowDataPacket[]>(
                   `SELECT m.body_enc, m.iv, m.tag, mb.name AS sender_name
@@ -368,9 +400,9 @@ export function setupSocketServer(
                   askerName: auth.memberName,
                   question,
                   recentLines,
+                  taggedMessage,
                 });
 
-                io.to(roomChannel).emit('typing:update', { memberId: auth.memberId, isTyping: false });
                 if (!aiAnswer) return;
 
                 const { message: aiMessage } = await createOrGetMessage({
@@ -384,6 +416,8 @@ export function setupSocketServer(
                 io.to(roomChannel).emit('message:new', { message: aiMessage });
               } catch (aiErr) {
                 console.error('[ai] inline @ai error:', aiErr);
+              } finally {
+                io.to(roomChannel).emit('ai:thinking', { thinking: false });
               }
             })();
           }

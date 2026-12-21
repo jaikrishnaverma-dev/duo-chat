@@ -105,6 +105,8 @@ export function ChatRoom({
     [otherMembers, onlineMemberIds]
   );
   const partnerTyping = typingMemberIds.length > 0;
+  const [aiThinking, setAiThinking] = useState(false);
+  const aiThinkingTimerRef = useRef<number | null>(null);
   const memberNameById = useMemo(() => {
     const map = new Map<number, string>();
     for (const m of members) {
@@ -563,6 +565,19 @@ export function ChatRoom({
       }
     });
 
+    socket.on('ai:thinking', ({ thinking }: { thinking: boolean }) => {
+      if (aiThinkingTimerRef.current) {
+        window.clearTimeout(aiThinkingTimerRef.current);
+        aiThinkingTimerRef.current = null;
+      }
+      setAiThinking(Boolean(thinking));
+      if (thinking) {
+        aiThinkingTimerRef.current = window.setTimeout(() => {
+          setAiThinking(false);
+        }, 25_000);
+      }
+    });
+
     socket.on('receipt:updated', (data: {
       memberId: number;
       messageIds: number[];
@@ -717,7 +732,7 @@ export function ChatRoom({
       el.scrollTop = el.scrollHeight;
       shouldScrollToBottomRef.current = false;
     }
-  }, [messages, partnerTyping]);
+  }, [messages, partnerTyping, aiThinking]);
 
   const loadOlderMessages = useCallback(async () => {
     if (loadingOlder || !hasMore) return;
@@ -1622,6 +1637,21 @@ export function ChatRoom({
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-1" />
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-2" />
                   <span className="w-2 h-2 rounded-full bg-stone-500 dark:bg-stone-400 animate-dot-3" />
+                </div>
+              </div>
+            )}
+
+            {/* Broadcast "Duo AI is thinking..." indicator for everyone in the chat */}
+            {aiThinking && (
+              <div className="flex items-start mt-2">
+                <div className="px-3.5 py-2 rounded-[18px] rounded-bl-[5px] bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-indigo-200 text-xs font-medium flex items-center gap-2 shadow-sm">
+                  <span aria-hidden="true">✨</span>
+                  <span>Duo AI is thinking</span>
+                  <span className="flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-1" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-2" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-dot-3" />
+                  </span>
                 </div>
               </div>
             )}
