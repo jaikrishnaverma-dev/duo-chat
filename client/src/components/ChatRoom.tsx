@@ -107,6 +107,12 @@ export function ChatRoom({
   );
   const partnerTyping = typingMemberIds.length > 0;
   const [aiThinking, setAiThinking] = useState(false);
+  const [roomAiName, setRoomAiName] = useState<string>(
+    () => initialInfo.room.aiName || 'Duo AI'
+  );
+  const [thinkingAiName, setThinkingAiName] = useState<string>(
+    () => initialInfo.room.aiName || 'Duo AI'
+  );
   const aiThinkingTimerRef = useRef<number | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
@@ -616,28 +622,34 @@ export function ChatRoom({
       }
     });
 
-    socket.on('ai:thinking', ({ thinking, error }: { thinking: boolean; error?: string }) => {
-      if (aiThinkingTimerRef.current) {
-        window.clearTimeout(aiThinkingTimerRef.current);
-        aiThinkingTimerRef.current = null;
-      }
-      if (thinking) {
-        const el = scrollRef.current;
-        if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
-          shouldScrollToBottomRef.current = true;
+    socket.on(
+      'ai:thinking',
+      ({ thinking, aiName, error }: { thinking: boolean; aiName?: string; error?: string }) => {
+        if (aiThinkingTimerRef.current) {
+          window.clearTimeout(aiThinkingTimerRef.current);
+          aiThinkingTimerRef.current = null;
         }
-        setAiThinking(true);
-        aiThinkingTimerRef.current = window.setTimeout(() => {
+        if (aiName) {
+          setThinkingAiName(aiName);
+        }
+        if (thinking) {
+          const el = scrollRef.current;
+          if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+            shouldScrollToBottomRef.current = true;
+          }
+          setAiThinking(true);
+          aiThinkingTimerRef.current = window.setTimeout(() => {
+            setAiThinking(false);
+            showToast(`${aiName || roomAiName} took too long to respond.`);
+          }, 45_000);
+        } else {
           setAiThinking(false);
-          showToast('Duo AI took too long to respond.');
-        }, 45_000);
-      } else {
-        setAiThinking(false);
-        if (error) {
-          showToast(error);
+          if (error) {
+            showToast(error);
+          }
         }
       }
-    });
+    );
 
     socket.on('receipt:updated', (data: {
       memberId: number;
@@ -697,12 +709,17 @@ export function ChatRoom({
     });
 
     socket.on('room:updated', (data: {
-      maxMembers: number;
-      allowExtraMembers: boolean;
-      memberCount: number;
+      maxMembers?: number;
+      allowExtraMembers?: boolean;
+      memberCount?: number;
+      aiName?: string;
     }) => {
-      setRoomMaxMembers(data.maxMembers);
-      setRoomAllowExtra(data.allowExtraMembers);
+      if (typeof data.maxMembers === 'number') setRoomMaxMembers(data.maxMembers);
+      if (typeof data.allowExtraMembers === 'boolean') setRoomAllowExtra(data.allowExtraMembers);
+      if (typeof data.aiName === 'string' && data.aiName.trim()) {
+        setRoomAiName(data.aiName);
+        setThinkingAiName(data.aiName);
+      }
     });
 
     socket.on('room:deleted', () => {
@@ -1406,7 +1423,7 @@ export function ChatRoom({
                     {!connected
                       ? 'Reconnecting...'
                       : aiThinking
-                        ? <span className="text-emerald-600 dark:text-emerald-300 font-medium">✨ Duo AI is thinking...</span>
+                        ? <span className="text-emerald-600 dark:text-emerald-300 font-medium">✨ {thinkingAiName} is thinking...</span>
                         : !partner
                           ? isGroupChat
                             ? 'Group · Waiting for members'
@@ -1655,6 +1672,7 @@ export function ChatRoom({
                     partnerName={partner?.name || 'Partner'}
                     senderName={memberNameById.get(msg.memberId) || partner?.name || 'Member'}
                     showSenderName={!isOwn && members.length > 2}
+                    aiName={roomAiName}
                     replyAuthorName={
                       msg.replyPreview
                         ? msg.replyPreview.memberId === me.id
@@ -1713,12 +1731,12 @@ export function ChatRoom({
               </div>
             )}
 
-            {/* Broadcast "Duo AI is thinking..." indicator for everyone in the chat */}
+            {/* Broadcast "<aiName> is thinking..." indicator for everyone in the chat */}
             {aiThinking && (
               <div className="flex items-start mt-2">
                 <div className="px-3.5 py-2 rounded-[18px] rounded-bl-[5px] bg-emerald-100 dark:bg-emerald-900/65 border border-emerald-500/35 text-emerald-900 dark:text-emerald-100 text-xs font-medium flex items-center gap-2 shadow-sm">
                   <span aria-hidden="true">✨</span>
-                  <span>Duo AI is thinking</span>
+                  <span>{thinkingAiName} is thinking</span>
                   <span className="flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-dot-1" />
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-dot-2" />
@@ -1975,9 +1993,14 @@ export function ChatRoom({
           }
           lockMode={roomIsLocked ? 'always' : 'never'}
           isLocked={roomIsLocked}
+          aiName={roomAiName}
           passwordEnabled={initialInfo.room.passwordEnabled ?? false}
           allowExtraMembers={roomAllowExtra}
           highlightPush={highlightPushOnOpen}
+          onAiNameUpdated={(nextName) => {
+            setRoomAiName(nextName);
+            setThinkingAiName(nextName);
+          }}
           onLockChanged={(nextLocked) => {
             setRoomIsLocked(nextLocked);
             if (!nextLocked) {

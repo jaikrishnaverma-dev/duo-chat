@@ -40,11 +40,13 @@ interface RoomSettingsModalProps {
   passwordEnabled?: boolean;
   lockMode?: 'auto' | 'always' | 'never';
   isLocked?: boolean;
+  aiName?: string;
   highlightPush?: boolean;
   onClose: () => void;
   onDeleteRoom: () => void;
   onLockNow: () => void;
   onLockChanged?: (locked: boolean) => void;
+  onAiNameUpdated?: (aiName: string) => void;
   onPushSubscribed?: () => void;
   onMembersChanged?: (members: MemberSummary[]) => void;
   onOpenDirectChat?: (slug: string) => void;
@@ -70,11 +72,13 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   passwordEnabled: initialPasswordEnabled = false,
   lockMode: initialLockMode = 'never',
   isLocked: initialIsLocked,
+  aiName: initialAiName = 'Duo AI',
   highlightPush = false,
   onClose,
   onDeleteRoom,
   onLockNow,
   onLockChanged,
+  onAiNameUpdated,
   onPushSubscribed,
   onMembersChanged,
   onOpenDirectChat,
@@ -96,6 +100,14 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   }>(null);
   const [lockMsg, setLockMsg] = useState<string | null>(null);
   const [prefBusy, setPrefBusy] = useState(false);
+
+  // Per-group AI name (any member can customize)
+  const [aiNameDraft, setAiNameDraft] = useState(initialAiName);
+  const [aiNameBusy, setAiNameBusy] = useState(false);
+  const [aiNameMsg, setAiNameMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setAiNameDraft(initialAiName);
+  }, [initialAiName]);
 
   // Member actions sheet (tap opens 1-to-1 chat; long-press / ⋮ opens options)
   const [selectedMember, setSelectedMember] = useState<MemberSummary | null>(null);
@@ -633,6 +645,60 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </button>
           )}
         </div>
+
+        {/* Group AI Name (any member can rename AI in this group) */}
+        {isGroup && (
+          <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2">
+            <div>
+              <div className="text-sm font-medium flex items-center gap-1.5">
+                <span aria-hidden="true">✨</span>
+                <span>Group AI Name</span>
+              </div>
+              <div className="text-xs text-stone-500 dark:text-stone-400">
+                Any member can rename the AI in this group (e.g. shows &ldquo;{aiNameDraft.trim() || 'Duo AI'} is thinking...&rdquo;)
+              </div>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleaned = aiNameDraft.trim();
+                if (!cleaned) return;
+                setAiNameBusy(true);
+                setAiNameMsg(null);
+                try {
+                  const res = await api.updateRoomAiName(slug, cleaned);
+                  setAiNameDraft(res.aiName);
+                  onAiNameUpdated?.(res.aiName);
+                  setAiNameMsg(`AI renamed to "${res.aiName}"`);
+                } catch (err) {
+                  setAiNameMsg(err instanceof Error ? err.message : 'Could not rename AI.');
+                } finally {
+                  setAiNameBusy(false);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                maxLength={40}
+                value={aiNameDraft}
+                onChange={(e) => setAiNameDraft(e.target.value)}
+                placeholder="Duo AI"
+                className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl bg-white dark:bg-surface-card text-xs border border-stone-200 dark:border-white/10"
+              />
+              <button
+                type="submit"
+                disabled={aiNameBusy || !aiNameDraft.trim()}
+                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
+              >
+                {aiNameBusy ? 'Saving...' : 'Save'}
+              </button>
+            </form>
+            {aiNameMsg && (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400">{aiNameMsg}</p>
+            )}
+          </div>
+        )}
 
         {/* Room members & invite capacity */}
         <div className="rounded-2xl bg-stone-100 dark:bg-surface-elevated p-3.5 space-y-2.5">

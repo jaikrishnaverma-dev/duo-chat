@@ -54,7 +54,12 @@ export interface SocketManager {
   emitPartnerJoined: (slug: string, partner: { id: number; name: string }, systemMessageId?: number) => Promise<void>;
   emitRoomUpdated: (
     slug: string,
-    update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
+    update: {
+      maxMembers?: number;
+      allowExtraMembers?: boolean;
+      memberCount?: number;
+      aiName?: string;
+    },
     systemMessageId?: number
   ) => Promise<void>;
   markMemberUnfocused: (roomId: number, memberId: number) => void;
@@ -344,10 +349,18 @@ export function setupSocketServer(
 
         ack?.({ ok: true, message });
 
-        // Inline @ai trigger OR solo-mode companion reply when only 1 person is online
+        // Inline @ai (or @<aiName>) trigger OR solo-mode companion reply when only 1 person is online
         if (created && type === 'text' && !clientId.startsWith('ai-')) {
+          const [roomAiRows] = await pool.query<RowDataPacket[]>(
+            'SELECT ai_name FROM rooms WHERE id = ? LIMIT 1',
+            [auth.roomId]
+          );
+          const aiName = String(roomAiRows[0]?.ai_name || 'Duo AI').trim() || 'Duo AI';
+          const escapedAi = aiName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const mentionRegex = new RegExp(`^@(?:ai|${escapedAi})(?:\\s+([\\s\\S]*))?$`, 'i');
+
           const trimmed = body.trim();
-          const mentionMatch = trimmed.match(/^@ai(?:\s+([\s\S]*))?$/i);
+          const mentionMatch = trimmed.match(mentionRegex);
           const onlineIds = getOnlineMemberIds(auth.roomId);
           const isSoloOnline =
             onlineIds.length <= 1 && (onlineIds.length === 0 || onlineIds[0] === auth.memberId);
@@ -359,6 +372,7 @@ export function setupSocketServer(
               // Broadcast dedicated "AI is thinking" indicator to everyone in the room
               io.to(roomChannel).emit('ai:thinking', {
                 thinking: true,
+                aiName,
                 askerName: auth.memberName,
               });
               let aiErrorNotice: string | undefined;
@@ -387,7 +401,7 @@ export function setupSocketServer(
                     if (tagText.trim()) {
                       taggedMessage = {
                         senderName: String(tr.client_id || '').startsWith('ai-')
-                          ? 'Duo AI'
+                          ? aiName
                           : String(tr.sender_name || 'Member'),
                         text: tagText.slice(0, 2000),
                       };
@@ -408,7 +422,7 @@ export function setupSocketServer(
                   try {
                     const txt = decryptMessageBody(r.body_enc, r.iv, r.tag);
                     const who = String(r.client_id || '').startsWith('ai-')
-                      ? 'Duo AI'
+                      ? aiName
                       : String(r.sender_name);
                     return `${who}: ${txt.slice(0, 250)}`;
                   } catch {
@@ -420,6 +434,7 @@ export function setupSocketServer(
                 if (mentionMatch) {
                   aiAnswer = await answerInlineAiMention({
                     roomId: auth.roomId,
+                    aiName,
                     askerName: auth.memberName,
                     question,
                     recentLines,
@@ -428,6 +443,7 @@ export function setupSocketServer(
                 } else {
                   const solo = await answerSoloCompanion({
                     roomId: auth.roomId,
+                    aiName,
                     askerName: auth.memberName,
                     userMessage: question,
                     recentLines,
@@ -450,10 +466,11 @@ export function setupSocketServer(
                 io.to(roomChannel).emit('message:new', { message: aiMessage });
               } catch (aiErr) {
                 console.error('[ai] inline/solo @ai error:', aiErr);
-                aiErrorNotice = 'Duo AI failed to respond. Please try again.';
+                aiErrorNotice = `${aiName} failed to respond. Please try again.`;
               } finally {
                 io.to(roomChannel).emit('ai:thinking', {
                   thinking: false,
+                  aiName,
                   ...(aiErrorNotice ? { error: aiErrorNotice } : {}),
                 });
               }
@@ -841,7 +858,12 @@ export function setupSocketServer(
     },
     emitRoomUpdated: async (
       slug: string,
-      update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
+      update: {
+        maxMembers?: number;
+        allowExtraMembers?: boolean;
+        memberCount?: number;
+        aiName?: string;
+      },
       systemMessageId?: number
     ) => {
       const channel = `room:${slug}`;

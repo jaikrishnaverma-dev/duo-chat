@@ -139,7 +139,12 @@ export interface RoomsRouterHooks {
   ) => void | Promise<void>;
   onRoomUpdated?: (
     slug: string,
-    update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
+    update: {
+      maxMembers?: number;
+      allowExtraMembers?: boolean;
+      memberCount?: number;
+      aiName?: string;
+    },
     systemMessageId?: number
   ) => void | Promise<void>;
   onMessageForwarded?: (params: {
@@ -782,7 +787,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const slug = slugCheck.data;
 
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.password_enabled, r.creator_member_id, r.created_at,
+      `SELECT r.id, r.slug, r.name, r.room_type, r.max_members, r.password_enabled, r.ai_name, r.creator_member_id, r.created_at,
               (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS memberCount
        FROM rooms r
        WHERE r.slug = ?
@@ -957,6 +962,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         maxMembers,
         allowExtraMembers,
         passwordEnabled: Number(roomRow.password_enabled ?? 1) === 1,
+        aiName: roomRow.ai_name ? String(roomRow.ai_name) : 'Duo AI',
         isFull,
         isCreator,
         lockMode,
@@ -1708,6 +1714,45 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
       );
 
       res.json({ ok: true, passwordEnabled: enabled });
+    })
+  );
+
+  // Any member can rename the AI assistant in a group chat
+  router.patch(
+    '/:slug/ai-name',
+    requireRoomAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const auth = req.auth!;
+      const rawName = typeof req.body?.aiName === 'string' ? req.body.aiName.trim() : '';
+      const aiName = rawName.slice(0, 40);
+      if (!aiName) {
+        res.status(400).json({ error: 'AI name cannot be empty.' });
+        return;
+      }
+
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, slug, room_type FROM rooms WHERE id = ? LIMIT 1',
+        [auth.roomId]
+      );
+      if (roomRows.length === 0) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+
+      await pool.query('UPDATE rooms SET ai_name = ? WHERE id = ?', [aiName, auth.roomId]);
+
+      const sysBody = encryptMessageBody(`${auth.memberName} named the AI "${aiName}"`);
+      const [sysRes] = await pool.query<ResultSetHeader>(
+        `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+         VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+        [auth.roomId, auth.memberId, `sys-ainame-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
+      );
+
+      if (hooks.onRoomUpdated) {
+        await hooks.onRoomUpdated(auth.roomSlug, { aiName }, sysRes.insertId);
+      }
+
+      res.json({ ok: true, aiName });
     })
   );
 

@@ -14,6 +14,7 @@ interface MessageBubbleProps {
   myName: string;
   senderName?: string;
   showSenderName?: boolean;
+  aiName?: string;
   replyAuthorName?: string;
   groupedWithPrev: boolean;
   groupedWithNext: boolean;
@@ -39,6 +40,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   myName,
   senderName,
   showSenderName = false,
+  aiName = 'Duo AI',
   replyAuthorName,
   groupedWithPrev,
   groupedWithNext,
@@ -255,7 +257,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           >
             {isAiReply && (
               <div className="inline-flex items-center gap-1 px-1.5 py-0.5 mb-1 rounded-md bg-emerald-600/20 text-emerald-800 dark:bg-emerald-500/25 dark:text-emerald-200 text-[10px] font-bold uppercase tracking-wide">
-                <span>✨ Duo AI</span>
+                <span>✨ {aiName}</span>
               </div>
             )}
             {showSenderName && !isOwn && !isAiReply && senderName && !groupedWithPrev && (
