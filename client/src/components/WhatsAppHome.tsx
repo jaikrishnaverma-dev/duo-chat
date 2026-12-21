@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   api,
   EcoUser,
@@ -25,7 +25,7 @@ import {
   UsersIcon,
 } from './Icons';
 
-type FilterChip = 'all' | 'direct' | 'group' | 'unread' | 'locked';
+type FilterChip = 'all' | 'group' | 'unread';
 
 function formatShortTime(iso: string): string {
   const d = new Date(iso);
@@ -85,9 +85,19 @@ export function WhatsAppHome({
   const [filter, setFilter] = useState<FilterChip>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [lockedOpen, setLockedOpen] = useState(false);
-  const [menuSlug, setMenuSlug] = useState<string | null>(null);
+  const [menuRoom, setMenuRoom] = useState<MyRoomSummary | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressStartRef.current = null;
+  };
 
   // Composer sheet: null | 'menu' | 'direct' (New Group opens full-page /new-group route)
   const [sheet, setSheet] = useState<null | 'menu' | 'direct'>(null);
@@ -112,21 +122,17 @@ export function WhatsAppHome({
   const sharedTextPreview = pendingShare ? formatSharedText(pendingShare) : '';
 
   const counts = useMemo(() => {
-    const direct = myRooms.filter((r) => !(r.isGroup ?? (r.memberCount > 2))).length;
     const group = myRooms.filter((r) => Boolean(r.isGroup ?? (r.memberCount > 2))).length;
     const unread = myRooms.filter((r) => (r.unreadCount || 0) > 0).length;
-    const locked = myRooms.filter((r) => Boolean(r.isLocked)).length;
-    return { all: myRooms.length, direct, group, unread, locked };
+    return { all: myRooms.length, group, unread };
   }, [myRooms]);
 
   const filteredRooms = useMemo(() => {
     const q = search.trim().toLowerCase();
     return myRooms.filter((r) => {
       const isGrp = Boolean(r.isGroup ?? (r.memberCount > 2));
-      if (filter === 'direct' && isGrp) return false;
       if (filter === 'group' && !isGrp) return false;
       if (filter === 'unread' && (r.unreadCount || 0) === 0) return false;
-      if (filter === 'locked' && !r.isLocked) return false;
       if (q) {
         const hay = `${r.name} ${r.partnerName || ''} ${r.memberName || ''} ${r.pendingInviteEmail || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -134,11 +140,6 @@ export function WhatsAppHome({
       return true;
     });
   }, [myRooms, filter, search]);
-
-  const lockedRooms = useMemo(() => filteredRooms.filter((r) => r.isLocked), [filteredRooms]);
-  const openRooms = useMemo(() => filteredRooms.filter((r) => !r.isLocked), [filteredRooms]);
-  const showLockedFolder =
-    filter === 'all' && !search.trim() && lockedRooms.length > 0 && openRooms.length > 0;
 
   const handleCreateDirect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -184,7 +185,7 @@ export function WhatsAppHome({
     slug: string,
     payload: { lockMode?: LockMode; isPinned?: boolean; isMuted?: boolean }
   ) => {
-    setMenuSlug(null);
+    setMenuRoom(null);
     try {
       // Ensure room cookie exists on this device before patching preferences
       await api.getRoom(slug);
@@ -222,13 +223,18 @@ export function WhatsAppHome({
           : isGrp
             ? `${r.memberCount} members · ${r.partnerName || 'Waiting for members'}`
             : isUnsavedEmail
-              ? 'Not saved · tap ⋮ to save name'
+              ? 'Not saved · long-press to save name'
               : `Private 1-to-1 · You: ${r.memberName}`;
 
     return (
       <div
         key={r.slug}
-        className={`relative flex items-center gap-3 px-3 py-2.5 rounded-2xl transition-colors ${
+        onContextMenu={(e) => {
+          e.preventDefault();
+          clearLongPress();
+          setMenuRoom(r);
+        }}
+        className={`relative flex items-center gap-3 px-3 py-2.5 rounded-2xl transition-colors select-none ${
           pendingShare
             ? 'bg-accent/10 border border-accent/40'
             : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
@@ -236,7 +242,34 @@ export function WhatsAppHome({
       >
         <button
           type="button"
-          onClick={() => onOpenRoom(r.slug)}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            longPressTriggeredRef.current = false;
+            clearLongPress();
+            pressStartRef.current = { x: e.clientX, y: e.clientY };
+            longPressTimerRef.current = window.setTimeout(() => {
+              longPressTriggeredRef.current = true;
+              pressStartRef.current = null;
+              setMenuRoom(r);
+            }, 450);
+          }}
+          onPointerMove={(e) => {
+            const start = pressStartRef.current;
+            if (!start) return;
+            if (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10) {
+              clearLongPress();
+            }
+          }}
+          onPointerUp={clearLongPress}
+          onPointerLeave={clearLongPress}
+          onPointerCancel={clearLongPress}
+          onClick={() => {
+            if (longPressTriggeredRef.current) {
+              longPressTriggeredRef.current = false;
+              return;
+            }
+            onOpenRoom(r.slug);
+          }}
           className="flex-1 min-w-0 flex items-center gap-3 text-left"
         >
           {/* Distinct Avatar: Rounded-square for GROUP, Circular for 1-to-1 */}
@@ -324,87 +357,15 @@ export function WhatsAppHome({
         {/* Row menu trigger */}
         <button
           type="button"
-          onClick={() => setMenuSlug(menuSlug === r.slug ? null : r.slug)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuRoom(r);
+          }}
           aria-label={`Options for ${displayTitle}`}
           className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-stone-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
         >
           <span className="text-lg leading-none">⋮</span>
         </button>
-
-        {menuSlug === r.slug && (
-          <div className="absolute right-3 top-14 w-52 rounded-2xl bg-surface-lightCard dark:bg-surface-elevated border border-stone-200 dark:border-white/15 shadow-xl p-1.5 z-30 text-xs">
-            {!isGrp && r.partnerEmail && ecoUser && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuSlug(null);
-                  setError(null);
-                  setSaveContactTarget({
-                    email: r.partnerEmail!,
-                    currentName: r.savedContactName || '',
-                  });
-                  setSaveContactName(r.savedContactName || '');
-                }}
-                className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-emerald-600 dark:text-emerald-400 font-medium"
-              >
-                {r.savedContactName ? 'Edit saved name' : 'Save contact name'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleUpdatePref(r.slug, { isPinned: !r.isPinned })}
-              className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
-            >
-              {r.isPinned ? 'Unpin chat' : 'Pin chat to top'}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                handleUpdatePref(r.slug, {
-                  lockMode: r.isLocked ? 'never' : 'always',
-                })
-              }
-              className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
-            >
-              {r.isLocked ? 'Unlock chat (for me)' : 'Lock chat (for me)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleUpdatePref(r.slug, { lockMode: 'auto' })}
-              className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-stone-500"
-            >
-              Reset lock to Auto
-            </button>
-            {r.pendingInviteUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuSlug(null);
-                  copyShareUrl(r.pendingInviteUrl!);
-                }}
-                className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-accent"
-              >
-                Copy invite link
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setMenuSlug(null);
-                if (
-                  window.confirm(
-                    `Remove "${r.name}" from this device's list? (The chat stays active for everyone.)`
-                  )
-                ) {
-                  onForgetRoom(r.slug);
-                }
-              }}
-              className="w-full text-left px-3 py-2 rounded-xl hover:bg-red-500/10 text-red-500"
-            >
-              Hide from device
-            </button>
-          </div>
-        )}
       </div>
     );
   };
@@ -413,7 +374,6 @@ export function WhatsAppHome({
     <div
       className="flex-1 flex flex-col safe-top safe-bottom overflow-hidden relative"
       onClick={() => {
-        if (menuSlug) setMenuSlug(null);
         if (profileOpen) setProfileOpen(false);
       }}
     >
@@ -526,10 +486,8 @@ export function WhatsAppHome({
         <div className="max-w-2xl mx-auto mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
           {([
             { id: 'all', label: `All${counts.all ? ` (${counts.all})` : ''}` },
-            { id: 'direct', label: `1-to-1${counts.direct ? ` (${counts.direct})` : ''}` },
             { id: 'group', label: `Groups${counts.group ? ` (${counts.group})` : ''}` },
             { id: 'unread', label: `Unread${counts.unread ? ` (${counts.unread})` : ''}` },
-            { id: 'locked', label: `Locked${counts.locked ? ` (${counts.locked})` : ''}` },
           ] as const).map((chip) => (
             <button
               key={chip.id}
@@ -657,41 +615,8 @@ export function WhatsAppHome({
             </button>
           )}
 
-          {/* WhatsApp-style Collapsible Locked Chats Folder */}
-          {showLockedFolder && (
-            <div className="mx-1 rounded-2xl bg-surface-lightCard/80 dark:bg-surface-card/80 border border-stone-200/70 dark:border-white/10 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setLockedOpen((v) => !v)}
-                className="w-full px-3.5 py-3 flex items-center justify-between text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="w-10 h-10 rounded-full bg-accent/15 text-accent flex items-center justify-center">
-                    <LockIcon className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="text-sm font-semibold">Locked chats</div>
-                    <div className="text-xs text-stone-500 dark:text-stone-400">
-                      {lockedRooms.length} {lockedRooms.length === 1 ? 'chat' : 'chats'} protected
-                    </div>
-                  </div>
-                </div>
-                <span className="text-xs font-semibold text-accent">
-                  {lockedOpen ? 'Hide' : 'Show'}
-                </span>
-              </button>
-              {lockedOpen && (
-                <div className="px-1.5 pb-1.5 space-y-0.5 border-t border-stone-200/60 dark:border-white/10">
-                  {lockedRooms.map(renderChatRow)}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Main Chat Rows */}
-          {showLockedFolder ? (
-            <div className="space-y-0.5">{openRooms.map(renderChatRow)}</div>
-          ) : filteredRooms.length > 0 ? (
+          {/* Main Chat Rows (locked chats appear inline with lock badge) */}
+          {filteredRooms.length > 0 ? (
             <div className="space-y-0.5">{filteredRooms.map(renderChatRow)}</div>
           ) : (
             <div className="py-14 px-6 text-center">
@@ -880,6 +805,133 @@ export function WhatsAppHome({
           </div>
         </div>
       )}
+      {/* Chat Long-Press / Options Bottom Sheet */}
+      {menuRoom && (() => {
+        const isGrp = Boolean(menuRoom.isGroup ?? (menuRoom.memberCount > 2));
+        const displayTitle = isGrp
+          ? menuRoom.name
+          : menuRoom.savedContactName || menuRoom.partnerEmail || menuRoom.partnerName || menuRoom.name;
+        return (
+          <div
+            className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 z-50"
+            onClick={() => setMenuRoom(null)}
+          >
+            <div
+              className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-surface-lightCard dark:bg-surface-card border border-stone-200 dark:border-white/10 p-4 space-y-1 safe-bottom text-sm"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pb-2 mb-1 border-b border-stone-200/70 dark:border-white/10">
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">{displayTitle}</div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                    {isGrp ? `Group · ${menuRoom.memberCount} members` : 'Private 1-to-1 chat'}
+                    {menuRoom.isLocked ? ' · Locked' : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMenuRoom(null)}
+                  className="p-1 text-stone-400 shrink-0"
+                >
+                  <CloseIcon className="w-5 h-5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const slug = menuRoom.slug;
+                  setMenuRoom(null);
+                  onOpenRoom(slug);
+                }}
+                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 font-medium"
+              >
+                Open chat
+              </button>
+
+              {!isGrp && menuRoom.partnerEmail && ecoUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = menuRoom;
+                    setMenuRoom(null);
+                    setError(null);
+                    setSaveContactTarget({
+                      email: target.partnerEmail!,
+                      currentName: target.savedContactName || '',
+                    });
+                    setSaveContactName(target.savedContactName || '');
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-emerald-600 dark:text-emerald-400 font-medium"
+                >
+                  {menuRoom.savedContactName ? 'Edit saved name' : 'Save contact name'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleUpdatePref(menuRoom.slug, { isPinned: !menuRoom.isPinned })}
+                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                {menuRoom.isPinned ? 'Unpin chat' : 'Pin chat to top'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleUpdatePref(menuRoom.slug, {
+                    lockMode: menuRoom.isLocked ? 'never' : 'always',
+                  })
+                }
+                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                {menuRoom.isLocked ? 'Unlock chat (for me)' : 'Lock chat (for me)'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleUpdatePref(menuRoom.slug, { lockMode: 'auto' })}
+                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400"
+              >
+                Reset lock to Auto
+              </button>
+
+              {menuRoom.pendingInviteUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = menuRoom.pendingInviteUrl!;
+                    setMenuRoom(null);
+                    copyShareUrl(url);
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-accent font-medium"
+                >
+                  Copy invite link
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = menuRoom;
+                  setMenuRoom(null);
+                  if (
+                    window.confirm(
+                      `Remove "${displayTitle}" from this device's list? (The chat stays active for everyone.)`
+                    )
+                  ) {
+                    onForgetRoom(target.slug);
+                  }
+                }}
+                className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-red-500/10 text-red-500"
+              >
+                Hide from device
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Save Contact Name Modal (WhatsApp-style email -> name) */}
       {saveContactTarget && (
         <div
