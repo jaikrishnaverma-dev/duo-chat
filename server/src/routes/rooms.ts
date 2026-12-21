@@ -102,6 +102,17 @@ const createDirectSchema = z.object({
   label: z.string().trim().max(80).optional(),
 });
 
+const createGroupSchema = z.object({
+  groupName: z.string().trim().min(1, 'Group name is required').max(80),
+  memberName: z.string().trim().min(1).max(40).optional(),
+  memberEmails: z.array(z.string().trim().email()).max(49).optional().default([]),
+  password: z.string().max(128).optional(),
+});
+
+function setNoStore(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+}
+
 const preferencesSchema = z.object({
   lockMode: z.enum(['auto', 'always', 'never']).optional(),
   isPinned: z.boolean().optional(),
@@ -139,6 +150,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
   router.get(
     '/',
     asyncHandler(async (req: Request, res: Response) => {
+      setNoStore(res);
       const cookies = (req.cookies || {}) as Record<string, string | undefined>;
       const candidates: Array<{ slug?: string; token: string }> = [];
 
@@ -204,6 +216,18 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         }
       }
 
+      // Load caller's saved contacts map so unsaved 1-to-1 chats display email (like WhatsApp phone numbers)
+      const contactsMap = new Map<string, string>();
+      if (ecoUser) {
+        const [contactRows] = await pool.query<RowDataPacket[]>(
+          'SELECT contact_email, saved_name FROM user_contacts WHERE owner_email = ?',
+          [ecoUser.email]
+        );
+        for (const cr of contactRows) {
+          contactsMap.set(normalizeEmail(String(cr.contact_email)), String(cr.saved_name));
+        }
+      }
+
       const rooms: Array<{
         id: number;
         slug: string;
@@ -214,6 +238,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         memberId: number;
         memberName: string;
         partnerName: string | null;
+        partnerEmail: string | null;
+        savedContactName: string | null;
         memberCount: number;
         maxMembers: number;
         allowExtraMembers: boolean;
@@ -242,16 +268,20 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         const roomType = String(roomMetaRows[0]?.room_type || 'flexible') as RoomType;
 
         const [memberRows] = await pool.query<RowDataPacket[]>(
-          'SELECT id, name FROM members WHERE room_id = ? ORDER BY id ASC',
+          'SELECT id, name, email FROM members WHERE room_id = ? ORDER BY id ASC',
           [verified.roomId]
         );
         const others = memberRows.filter((m) => Number(m.id) !== verified.memberId);
+        const partnerRow = others.length === 1 ? others[0] : null;
         const partnerName =
           others.length === 0
             ? null
             : others.length === 1
               ? String(others[0].name)
-              : others.map((m) => String(m.name)).join(', ');
+              : others.map((m) => {
+                  const em = m.email ? normalizeEmail(String(m.email)) : '';
+                  return (em && contactsMap.get(em)) || String(m.name);
+                }).join(', ');
 
         const isGroup = computeIsGroup(roomType, maxMembers, memberRows.length);
         const isDirect = !isGroup;
@@ -313,6 +343,15 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           }
         }
 
+        const partnerEmail = isDirect
+          ? partnerRow?.email
+            ? normalizeEmail(String(partnerRow.email))
+            : pendingInviteEmail
+              ? normalizeEmail(pendingInviteEmail)
+              : null
+          : null;
+        const savedContactName = partnerEmail ? contactsMap.get(partnerEmail) || null : null;
+
         rooms.push({
           id: verified.roomId,
           slug: verified.roomSlug,
@@ -323,6 +362,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
           memberId: verified.memberId,
           memberName: verified.memberName,
           partnerName,
+          partnerEmail,
+          savedContactName,
           memberCount: memberRows.length,
           maxMembers,
           allowExtraMembers:
@@ -520,6 +561,107 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     })
   );
 
+  // Passwordless WhatsApp-style group creation: just name + pick members / emails!
+  router.post(
+    '/group',
+    createRoomLimiter,
+    asyncHandler(async (req: Request, res: Response) => {
+      const ecoUser = extractEcoUserFromCookies(req.cookies);
+      if (!ecoUser) {
+        res.status(401).json({ error: 'Please sign in with Spent App to create a group.' });
+        return;
+      }
+
+      const parsed = createGroupSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
+        return;
+      }
+
+      const { groupName, memberEmails, password } = parsed.data;
+      if (password && password.length > 0 && password.length < 4) {
+        res.status(400).json({ error: 'Password must be at least 4 characters (or leave empty).' });
+        return;
+      }
+
+      const creatorName = (parsed.data.memberName || ecoUser.name || ecoUser.email.split('@')[0])
+        .trim()
+        .slice(0, 40);
+      const uniqueEmails = Array.from(
+        new Set(memberEmails.map(normalizeEmail).filter((e) => e && e !== ecoUser.email))
+      );
+
+      const slug = nanoid(12);
+      const secretForHash = password && password.length >= 4 ? password : nanoid(32);
+      const passwordHash = await argon2.hash(secretForHash, {
+        type: argon2.argon2id,
+        memoryCost: 19456,
+        timeCost: 2,
+        parallelism: 1,
+      });
+      const deviceToken = generateDeviceToken();
+      const deviceTokenHash = hashToken(deviceToken);
+
+      const created = await withTransaction(async (conn) => {
+        const [roomRes] = await conn.query<ResultSetHeader>(
+          "INSERT INTO rooms (slug, name, room_type, password_hash, max_members) VALUES (?, ?, 'group', ?, 50)",
+          [slug, groupName, passwordHash]
+        );
+        const roomId = roomRes.insertId;
+
+        const [memberRes] = await conn.query<ResultSetHeader>(
+          'INSERT INTO members (room_id, name, spent_user_id, email, device_token_hash, last_seen_at) VALUES (?, ?, ?, ?, ?, NOW(3))',
+          [roomId, creatorName, ecoUser.spentUserId, ecoUser.email, deviceTokenHash]
+        );
+        const memberId = memberRes.insertId;
+
+        await conn.query('UPDATE rooms SET creator_member_id = ? WHERE id = ?', [memberId, roomId]);
+
+        for (const email of uniqueEmails) {
+          await conn.query(
+            'INSERT INTO room_invites (room_id, invited_email, invited_by_email, invite_token) VALUES (?, ?, ?, ?)',
+            [roomId, email, ecoUser.email, nanoid(24)]
+          );
+        }
+
+        const sysText =
+          uniqueEmails.length > 0
+            ? `${creatorName} created group "${groupName}" and invited ${uniqueEmails.join(', ')}`
+            : `${creatorName} created group "${groupName}"`;
+        const sysBody = encryptMessageBody(sysText);
+        await conn.query(
+          `INSERT INTO messages (room_id, member_id, client_id, body_enc, iv, tag, type)
+           VALUES (?, ?, ?, ?, ?, ?, 'system')`,
+          [roomId, memberId, `sys-grp-${nanoid(10)}`, sysBody.bodyEnc, sysBody.iv, sysBody.tag]
+        );
+
+        return { roomId, memberId };
+      });
+
+      setSessionCookies(res, {
+        memberId: created.memberId,
+        roomId: created.roomId,
+        roomSlug: slug,
+        deviceTokenHash,
+      });
+
+      res.status(201).json({
+        room: {
+          id: created.roomId,
+          slug,
+          name: groupName,
+          roomType: 'group',
+          isGroup: true,
+          isDirect: false,
+          maxMembers: 50,
+          memberCount: 1,
+        },
+        invitedEmails: uniqueEmails,
+        shareUrl: `${config.APP_URL.replace(/\/$/, '')}/r/${slug}`,
+      });
+    })
+  );
+
   router.post('/', createRoomLimiter, asyncHandler(async (req: Request, res: Response) => {
     const parsed = createRoomSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -620,6 +762,7 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
   }));
 
   router.get('/:slug', asyncHandler(async (req: Request, res: Response) => {
+    setNoStore(res);
     const slugCheck = slugParamSchema.safeParse(req.params.slug);
     if (!slugCheck.success) {
       res.status(404).json({ error: 'Room not found' });
@@ -742,6 +885,31 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
     const isMuted = Boolean(prefRows[0]?.is_muted);
     const isLocked = computeIsLocked(lockMode, isGroup);
 
+    let partnerEmail: string | null = null;
+    let savedContactName: string | null = null;
+    if (isDirect) {
+      if (partner?.email) {
+        partnerEmail = normalizeEmail(String(partner.email));
+      } else {
+        const [invRows] = await pool.query<RowDataPacket[]>(
+          'SELECT invited_email FROM room_invites WHERE room_id = ? AND accepted_at IS NULL ORDER BY id DESC LIMIT 1',
+          [verified.roomId]
+        );
+        if (invRows[0]?.invited_email) {
+          partnerEmail = normalizeEmail(String(invRows[0].invited_email));
+        }
+      }
+      if (ecoUser && partnerEmail) {
+        const [cRows] = await pool.query<RowDataPacket[]>(
+          'SELECT saved_name FROM user_contacts WHERE owner_email = ? AND contact_email = ? LIMIT 1',
+          [ecoUser.email, partnerEmail]
+        );
+        if (cRows[0]?.saved_name) {
+          savedContactName = String(cRows[0].saved_name);
+        }
+      }
+    }
+
     res.json({
       room: {
         id: Number(roomRow.id),
@@ -760,6 +928,8 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
         isLocked,
         isPinned,
         isMuted,
+        partnerEmail,
+        savedContactName,
         createdAt: roomRow.created_at,
       },
       isMember: true,

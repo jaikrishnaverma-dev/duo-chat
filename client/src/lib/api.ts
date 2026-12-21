@@ -53,6 +53,12 @@ export interface InviteInfo {
   requiresLogin: boolean;
 }
 
+export interface ContactSuggestion {
+  email: string;
+  displayName: string;
+  savedName: string | null;
+}
+
 export interface MyRoomSummary {
   id: number;
   slug: string;
@@ -63,6 +69,8 @@ export interface MyRoomSummary {
   memberId: number;
   memberName: string;
   partnerName: string | null;
+  partnerEmail?: string | null;
+  savedContactName?: string | null;
   memberCount: number;
   maxMembers?: number;
   allowExtraMembers?: boolean;
@@ -95,6 +103,8 @@ export interface RoomInfoResponse {
     isLocked?: boolean;
     isPinned?: boolean;
     isMuted?: boolean;
+    partnerEmail?: string | null;
+    savedContactName?: string | null;
     createdAt?: string;
   };
   isMember: boolean;
@@ -178,6 +188,38 @@ export const api = {
   linkRoomAccount: (slug: string) =>
     apiFetch<{ ok: boolean; email: string }>(`/api/rooms/${encodeURIComponent(slug)}/link`, {
       method: 'POST',
+    }),
+
+  getContacts: () =>
+    apiFetch<{
+      contacts: Array<{ email: string; savedName: string; updatedAt: string }>;
+      suggestions: ContactSuggestion[];
+    }>('/api/contacts'),
+
+  saveContact: (payload: { email: string; name: string }) =>
+    apiFetch<{ ok: boolean; email: string; savedName: string }>('/api/contacts', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteContact: (email: string) =>
+    apiFetch<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(email)}`, {
+      method: 'DELETE',
+    }),
+
+  createGroupChat: (payload: {
+    groupName: string;
+    memberName?: string;
+    memberEmails?: string[];
+    password?: string;
+  }) =>
+    apiFetch<{
+      room: { id: number; slug: string; name: string; roomType: RoomType };
+      invitedEmails: string[];
+      shareUrl: string;
+    }>('/api/rooms/group', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   listMyRooms: () =>

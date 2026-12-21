@@ -85,7 +85,16 @@ export function ChatRoom({
   const [roomAllowExtra, setRoomAllowExtra] = useState<boolean>(
     initialInfo.room.allowExtraMembers ?? false
   );
+  const [savedContactName, setSavedContactName] = useState<string | null>(
+    initialInfo.room.savedContactName ?? null
+  );
+  const [savingContact, setSavingContact] = useState(false);
+  const partnerEmail = initialInfo.room.partnerEmail ?? null;
   const isCreator = Boolean(initialInfo.room.isCreator);
+
+  useEffect(() => {
+    setSavedContactName(initialInfo.room.savedContactName ?? null);
+  }, [initialInfo.room.savedContactName]);
 
   const otherMembers = useMemo(
     () => members.filter((m) => m.id !== me.id),
@@ -1212,6 +1221,24 @@ export function ChatRoom({
     }
   };
 
+  const handleQuickSaveContact = async () => {
+    if (!partnerEmail) return;
+    const entered = window.prompt(
+      `Save a name for ${partnerEmail}:`,
+      savedContactName || ''
+    );
+    if (entered === null) return;
+    const trimmed = entered.trim();
+    if (!trimmed) return;
+    setSavingContact(true);
+    try {
+      const res = await api.saveContact({ email: partnerEmail, name: trimmed });
+      setSavedContactName(res.savedName);
+    } finally {
+      setSavingContact(false);
+    }
+  };
+
   return (
     <div
       className="flex flex-col w-full max-w-2xl mx-auto bg-surface-light dark:bg-surface-dark relative overflow-hidden"
@@ -1277,10 +1304,18 @@ export function ChatRoom({
                     <h1 className="font-semibold text-base leading-tight truncate">
                       {isGroupChat
                         ? initialInfo.room.name
-                        : partner
-                          ? partner.name
-                          : initialInfo.room.name}
+                        : savedContactName || partnerEmail || partner?.name || initialInfo.room.name}
                     </h1>
+                    {!isGroupChat && partnerEmail && !savedContactName && (
+                      <button
+                        type="button"
+                        disabled={savingContact}
+                        onClick={handleQuickSaveContact}
+                        className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9px] font-bold uppercase tracking-wide shrink-0 hover:bg-emerald-700"
+                      >
+                        {savingContact ? '…' : '+ Save'}
+                      </button>
+                    )}
                     <span
                       className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold uppercase tracking-wide shrink-0 ${
                         isGroupChat
