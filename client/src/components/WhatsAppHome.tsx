@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   api,
-  ContactSuggestion,
   EcoUser,
   LockMode,
   MyRoomSummary,
@@ -58,6 +57,7 @@ interface WhatsAppHomeProps {
   onToggleTheme: () => void;
   onOpenRoom: (slug: string) => void;
   onOpenInvite: (token: string) => void;
+  onOpenNewGroup: () => void;
   onForgetRoom: (slug: string) => void;
   onCreated: (slug: string) => void;
   onRefresh: () => void;
@@ -76,8 +76,8 @@ export function WhatsAppHome({
   onToggleTheme,
   onOpenRoom,
   onOpenInvite,
+  onOpenNewGroup,
   onForgetRoom,
-  onCreated,
   onRefresh,
 }: WhatsAppHomeProps) {
   const [filter, setFilter] = useState<FilterChip>('all');
@@ -87,8 +87,8 @@ export function WhatsAppHome({
   const [menuSlug, setMenuSlug] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  // Composer sheet: null | 'menu' | 'direct' | 'group' | 'join'
-  const [sheet, setSheet] = useState<null | 'menu' | 'direct' | 'group' | 'join'>(null);
+  // Composer sheet: null | 'menu' | 'direct' (New Group opens full-page /new-group route)
+  const [sheet, setSheet] = useState<null | 'menu' | 'direct'>(null);
 
   // Direct chat by email state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -97,14 +97,6 @@ export function WhatsAppHome({
   const [inviteCreatedSlug, setInviteCreatedSlug] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  // Group creation state (passwordless by default — like WhatsApp!)
-  const [groupName, setGroupName] = useState('');
-  const [groupPassword, setGroupPassword] = useState('');
-  const [groupUsePassword, setGroupUsePassword] = useState(false);
-  const [groupMemberEmails, setGroupMemberEmails] = useState<string[]>([]);
-  const [groupEmailInput, setGroupEmailInput] = useState('');
-  const [contactSuggestions, setContactSuggestions] = useState<ContactSuggestion[]>([]);
-
   // Save contact name dialog (WhatsApp-style: unsaved shows email, saved shows name)
   const [saveContactTarget, setSaveContactTarget] = useState<{
     email: string;
@@ -112,19 +104,8 @@ export function WhatsAppHome({
   } | null>(null);
   const [saveContactName, setSaveContactName] = useState('');
 
-  // Join link state
-  const [joinInput, setJoinInput] = useState('');
-
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!ecoUser || sheet !== 'group') return;
-    api
-      .getContacts()
-      .then((res) => setContactSuggestions(res.suggestions || []))
-      .catch(() => undefined);
-  }, [ecoUser, sheet]);
 
   const sharedTextPreview = pendingShare ? formatSharedText(pendingShare) : '';
 
@@ -177,68 +158,6 @@ export function WhatsAppHome({
     }
   };
 
-  const addGroupEmail = (rawEmail: string) => {
-    const email = rawEmail.trim().toLowerCase();
-    if (!email || !email.includes('@')) {
-      setError('Enter a valid email address.');
-      return;
-    }
-    if (ecoUser && email === ecoUser.email.toLowerCase()) {
-      setError('You are automatically added to the group.');
-      return;
-    }
-    setError(null);
-    setGroupMemberEmails((prev) => (prev.includes(email) ? prev : [...prev, email]));
-    setGroupEmailInput('');
-  };
-
-  const handleCreateGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setBusy(true);
-    try {
-      const pendingTyped = groupEmailInput.trim().toLowerCase();
-      const allEmails =
-        pendingTyped && pendingTyped.includes('@')
-          ? Array.from(new Set([...groupMemberEmails, pendingTyped]))
-          : groupMemberEmails;
-
-      if (ecoUser) {
-        const res = await api.createGroupChat({
-          groupName: groupName.trim(),
-          memberName: ecoUser.name,
-          memberEmails: allEmails,
-          password: groupUsePassword && groupPassword.trim() ? groupPassword.trim() : undefined,
-        });
-        sessionStorage.setItem(`duo_unlocked_${res.room.slug}`, '1');
-        setSheet(null);
-        setGroupName('');
-        setGroupPassword('');
-        setGroupUsePassword(false);
-        setGroupMemberEmails([]);
-        setGroupEmailInput('');
-        onCreated(res.room.slug);
-      } else {
-        const res = await api.createRoom({
-          roomName: groupName.trim(),
-          memberName: 'Member',
-          password: groupPassword,
-          allowExtraMembers: true,
-          roomType: 'group',
-        });
-        sessionStorage.setItem(`duo_unlocked_${res.room.slug}`, '1');
-        setSheet(null);
-        setGroupName('');
-        setGroupPassword('');
-        onCreated(res.room.slug);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create group');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleSaveContactSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!saveContactTarget || !saveContactName.trim()) return;
@@ -257,30 +176,6 @@ export function WhatsAppHome({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleJoinByLink = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = joinInput.trim();
-    if (!raw) return;
-    const invMatch = raw.match(/\/i\/([A-Za-z0-9_-]{12,64})/);
-    if (invMatch) {
-      setSheet(null);
-      onOpenInvite(invMatch[1]);
-      return;
-    }
-    const roomMatch = raw.match(/\/r\/([A-Za-z0-9_-]{8,32})/);
-    if (roomMatch) {
-      setSheet(null);
-      onOpenRoom(roomMatch[1]);
-      return;
-    }
-    if (/^[A-Za-z0-9_-]{8,32}$/.test(raw)) {
-      setSheet(null);
-      onOpenRoom(raw);
-      return;
-    }
-    setError('Paste a valid Duo invite link (/i/...) or room link (/r/...).');
   };
 
   const handleUpdatePref = async (
@@ -833,12 +728,8 @@ export function WhatsAppHome({
                 <button
                   type="button"
                   onClick={() => {
-                    setError(null);
-                    setGroupMemberEmails([]);
-                    setGroupEmailInput('');
-                    setGroupUsePassword(false);
-                    setGroupPassword('');
-                    setSheet('group');
+                    setSheet(null);
+                    onOpenNewGroup();
                   }}
                   className="w-full flex items-center gap-3.5 p-3.5 rounded-2xl bg-violet-500/10 hover:bg-violet-500/15 text-left transition-colors"
                 >
@@ -848,26 +739,7 @@ export function WhatsAppHome({
                   <div>
                     <div className="text-sm font-semibold">New Group</div>
                     <div className="text-xs text-stone-500 dark:text-stone-400">
-                      Pick from chats or add by email · No password needed
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setSheet('join');
-                  }}
-                  className="w-full flex items-center gap-3.5 p-3.5 rounded-2xl bg-stone-100 dark:bg-surface-elevated hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors"
-                >
-                  <span className="w-11 h-11 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-                    <LockIcon className="w-5 h-5" />
-                  </span>
-                  <div>
-                    <div className="text-sm font-semibold">Join via invite link</div>
-                    <div className="text-xs text-stone-500 dark:text-stone-400">
-                      Paste a Duo /i/... or /r/... link
+                      Pick contacts or add emails · No password needed
                     </div>
                   </div>
                 </button>
@@ -969,191 +841,6 @@ export function WhatsAppHome({
                     </button>
                   </form>
                 )}
-              </>
-            )}
-
-            {sheet === 'group' && (
-              <>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-lg font-semibold">New Group</h2>
-                    <p className="text-xs text-violet-600 dark:text-violet-400">
-                      No password required · Add people from chats or by email
-                    </p>
-                  </div>
-                  <button type="button" onClick={() => setSheet(null)} className="p-1 text-stone-400">
-                    <CloseIcon className="w-5 h-5" />
-                  </button>
-                </div>
-
-                <form onSubmit={handleCreateGroup} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-stone-500 mb-1">
-                      Group name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={80}
-                      value={groupName}
-                      onChange={(e) => setGroupName(e.target.value)}
-                      placeholder="e.g. Rascals"
-                      className="w-full min-h-[44px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-                    />
-                  </div>
-
-                  {ecoUser && (
-                    <>
-                      <div>
-                        <label className="block text-xs font-medium text-stone-500 mb-1">
-                          Add members by email
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="email"
-                            value={groupEmailInput}
-                            onChange={(e) => setGroupEmailInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                if (groupEmailInput.trim()) addGroupEmail(groupEmailInput);
-                              }
-                            }}
-                            placeholder="friend@gmail.com"
-                            className="flex-1 min-h-[42px] px-3.5 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => addGroupEmail(groupEmailInput)}
-                            className="px-3.5 min-h-[42px] rounded-2xl bg-violet-500/15 text-violet-700 dark:text-violet-300 text-xs font-semibold shrink-0"
-                          >
-                            Add
-                          </button>
-                        </div>
-                      </div>
-
-                      {groupMemberEmails.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {groupMemberEmails.map((em) => (
-                            <span
-                              key={em}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-600 text-white text-[11px] font-medium"
-                            >
-                              {em}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGroupMemberEmails((prev) => prev.filter((x) => x !== em))
-                                }
-                                aria-label={`Remove ${em}`}
-                                className="opacity-80 hover:opacity-100"
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {contactSuggestions.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] font-medium text-stone-500">
-                            From your chats
-                          </div>
-                          <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5">
-                            {contactSuggestions.map((c) => {
-                              const selected = groupMemberEmails.includes(c.email);
-                              return (
-                                <button
-                                  key={c.email}
-                                  type="button"
-                                  onClick={() =>
-                                    selected
-                                      ? setGroupMemberEmails((prev) =>
-                                          prev.filter((x) => x !== c.email)
-                                        )
-                                      : setGroupMemberEmails((prev) => [...prev, c.email])
-                                  }
-                                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                                    selected
-                                      ? 'bg-violet-600 text-white'
-                                      : 'bg-stone-100 dark:bg-surface-elevated text-stone-700 dark:text-stone-200 hover:bg-violet-500/15'
-                                  }`}
-                                >
-                                  {c.savedName ? `${c.savedName}` : c.email}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      <label className="flex items-center justify-between gap-2 text-xs text-stone-600 dark:text-stone-300 pt-1">
-                        <span>Optional: protect invite link with a password</span>
-                        <input
-                          type="checkbox"
-                          checked={groupUsePassword}
-                          onChange={(e) => setGroupUsePassword(e.target.checked)}
-                          className="accent-violet-600 w-4 h-4"
-                        />
-                      </label>
-                    </>
-                  )}
-
-                  {(!ecoUser || groupUsePassword) && (
-                    <input
-                      type="password"
-                      required={!ecoUser || groupUsePassword}
-                      minLength={4}
-                      maxLength={128}
-                      value={groupPassword}
-                      onChange={(e) => setGroupPassword(e.target.value)}
-                      placeholder="Optional group password (min 4 chars)"
-                      className="w-full min-h-[42px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-                    />
-                  )}
-
-                  {error && <p className="text-xs text-red-500">{error}</p>}
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full min-h-[46px] rounded-2xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-sm font-semibold"
-                  >
-                    {busy
-                      ? 'Creating group...'
-                      : groupMemberEmails.length > 0
-                        ? `Create Group (${groupMemberEmails.length + 1} members)`
-                        : 'Create Group'}
-                  </button>
-                </form>
-              </>
-            )}
-
-            {sheet === 'join' && (
-              <>
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-semibold">Join via invite link</h2>
-                  <button type="button" onClick={() => setSheet(null)} className="p-1 text-stone-400">
-                    <CloseIcon className="w-5 h-5" />
-                  </button>
-                </div>
-                <form onSubmit={handleJoinByLink} className="space-y-3">
-                  <input
-                    type="text"
-                    required
-                    value={joinInput}
-                    onChange={(e) => setJoinInput(e.target.value)}
-                    placeholder="https://duo.apptiva.in/i/... or /r/..."
-                    className="w-full min-h-[46px] px-4 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-                  />
-                  {error && <p className="text-xs text-red-500">{error}</p>}
-                  <button
-                    type="submit"
-                    className="w-full min-h-[46px] rounded-2xl bg-accent text-white text-sm font-semibold"
-                  >
-                    Open invite
-                  </button>
-                </form>
               </>
             )}
           </div>

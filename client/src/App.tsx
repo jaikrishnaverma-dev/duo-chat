@@ -11,6 +11,7 @@ import { ChatRoom } from './components/ChatRoom';
 import { EcoAppsSwitcher } from './components/EcoAppsSwitcher';
 import { WhatsAppHome } from './components/WhatsAppHome';
 import { InviteGate } from './components/InviteGate';
+import { NewGroupPage } from './components/NewGroupPage';
 import {
   CloseIcon,
   LockIcon,
@@ -58,6 +59,9 @@ export function App() {
   const [slug, setSlug] = useState<string | null>(() => getSlugFromPath(window.location.pathname));
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     getInviteTokenFromPath(window.location.pathname)
+  );
+  const [isNewGroupPage, setIsNewGroupPage] = useState<boolean>(
+    () => window.location.pathname === '/new-group'
   );
   const [myRooms, setMyRooms] = useState<MyRoomSummary[]>(() => loadCachedRooms());
   const [pendingInvites, setPendingInvites] = useState<PendingInviteSummary[]>([]);
@@ -179,6 +183,7 @@ export function App() {
     const onPopState = () => {
       setSlug(getSlugFromPath(window.location.pathname));
       setInviteToken(getInviteTokenFromPath(window.location.pathname));
+      setIsNewGroupPage(window.location.pathname === '/new-group');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -188,6 +193,7 @@ export function App() {
     window.history.pushState({}, '', path);
     setSlug(getSlugFromPath(path));
     setInviteToken(getInviteTokenFromPath(path));
+    setIsNewGroupPage(path === '/new-group');
   };
 
   const handleForgetRoom = async (roomSlug: string) => {
@@ -207,7 +213,16 @@ export function App() {
 
   return (
     <div className="app-dvh flex flex-col bg-surface-light text-stone-900 dark:bg-surface-dark dark:text-stone-100">
-      {inviteToken ? (
+      {isNewGroupPage ? (
+        <NewGroupPage
+          ecoUser={ecoUser}
+          onCancel={() => navigate('/')}
+          onCreated={(createdSlug) => {
+            refreshMyRooms();
+            navigate(`/r/${createdSlug}`);
+          }}
+        />
+      ) : inviteToken ? (
         <InviteGate
           token={inviteToken}
           ecoUser={ecoUser}
@@ -251,6 +266,7 @@ export function App() {
           onToggleTheme={() => setDark((d) => !d)}
           onOpenRoom={(roomSlug) => navigate(`/r/${roomSlug}`)}
           onOpenInvite={(tok) => navigate(`/i/${tok}`)}
+          onOpenNewGroup={() => navigate('/new-group')}
           onForgetRoom={handleForgetRoom}
           onCreated={(createdSlug) => {
             refreshMyRooms();
