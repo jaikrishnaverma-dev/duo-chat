@@ -7,7 +7,7 @@ import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { extractTokenFromCookies, resolveVerifiedMember } from '../middleware/auth.js';
 import { createOrGetMessage, getMessageById } from '../services/messages.js';
-import { answerInlineAiMention } from '../services/ai.js';
+import { answerInlineAiMention, answerSoloCompanion } from '../services/ai.js';
 import { decryptMessageBody, encryptMessageBody } from '../utils/crypto.js';
 
 interface SocketAuthData {
@@ -334,12 +334,17 @@ export function setupSocketServer(
 
         ack?.({ ok: true, message });
 
-        // Inline @ai trigger in any 1-to-1 or group chat (general LLM Q&A only — NO MCP tools)
+        // Inline @ai trigger OR solo-mode companion reply when only 1 person is online
         if (created && type === 'text' && !clientId.startsWith('ai-')) {
           const trimmed = body.trim();
-          const match = trimmed.match(/^@ai(?:\s+([\s\S]*))?$/i);
-          if (match) {
-            const question = (match[1] || '').trim();
+          const mentionMatch = trimmed.match(/^@ai(?:\s+([\s\S]*))?$/i);
+          const onlineIds = getOnlineMemberIds(auth.roomId);
+          const isSoloOnline =
+            onlineIds.length <= 1 && (onlineIds.length === 0 || onlineIds[0] === auth.memberId);
+
+          if (mentionMatch || isSoloOnline) {
+            const question = mentionMatch ? (mentionMatch[1] || '').trim() : trimmed;
+            const contextLimit = mentionMatch ? 6 : 12;
             (async () => {
               // Broadcast dedicated "AI is thinking" indicator to everyone in the room
               io.to(roomChannel).emit('ai:thinking', {
@@ -350,7 +355,7 @@ export function setupSocketServer(
                 let taggedMessage: { senderName: string; text: string } | null = null;
                 if (message.replyTo) {
                   const [tagRows] = await pool.query<RowDataPacket[]>(
-                    `SELECT m.body_enc, m.iv, m.tag, m.type, m.media_caption, mb.name AS sender_name
+                    `SELECT m.body_enc, m.iv, m.tag, m.type, m.media_caption, m.client_id, mb.name AS sender_name
                      FROM messages m
                      INNER JOIN members mb ON mb.id = m.member_id
                      WHERE m.id = ? AND m.room_id = ? AND m.deleted_at IS NULL
@@ -370,7 +375,9 @@ export function setupSocketServer(
                     }
                     if (tagText.trim()) {
                       taggedMessage = {
-                        senderName: String(tr.sender_name || 'Member'),
+                        senderName: String(tr.client_id || '').startsWith('ai-')
+                          ? 'Duo AI'
+                          : String(tr.sender_name || 'Member'),
                         text: tagText.slice(0, 2000),
                       };
                     }
@@ -378,30 +385,41 @@ export function setupSocketServer(
                 }
 
                 const [ctxRows] = await pool.query<RowDataPacket[]>(
-                  `SELECT m.body_enc, m.iv, m.tag, mb.name AS sender_name
+                  `SELECT m.body_enc, m.iv, m.tag, m.client_id, mb.name AS sender_name
                    FROM messages m
                    INNER JOIN members mb ON mb.id = m.member_id
                    WHERE m.room_id = ? AND m.type = 'text' AND m.deleted_at IS NULL AND m.id < ?
                    ORDER BY m.id DESC
-                   LIMIT 6`,
-                  [auth.roomId, message.id]
+                   LIMIT ?`,
+                  [auth.roomId, message.id, contextLimit]
                 );
                 const recentLines = ctxRows.reverse().map((r) => {
                   try {
                     const txt = decryptMessageBody(r.body_enc, r.iv, r.tag);
-                    return `${String(r.sender_name)}: ${txt.slice(0, 200)}`;
+                    const who = String(r.client_id || '').startsWith('ai-')
+                      ? 'Duo AI'
+                      : String(r.sender_name);
+                    return `${who}: ${txt.slice(0, 250)}`;
                   } catch {
                     return '';
                   }
                 }).filter(Boolean);
 
-                const aiAnswer = await answerInlineAiMention({
-                  roomId: auth.roomId,
-                  askerName: auth.memberName,
-                  question,
-                  recentLines,
-                  taggedMessage,
-                });
+                const aiAnswer = mentionMatch
+                  ? await answerInlineAiMention({
+                      roomId: auth.roomId,
+                      askerName: auth.memberName,
+                      question,
+                      recentLines,
+                      taggedMessage,
+                    })
+                  : await answerSoloCompanion({
+                      roomId: auth.roomId,
+                      askerName: auth.memberName,
+                      userMessage: question,
+                      recentLines,
+                      taggedMessage,
+                    });
 
                 if (!aiAnswer) return;
 
@@ -415,7 +433,7 @@ export function setupSocketServer(
                 });
                 io.to(roomChannel).emit('message:new', { message: aiMessage });
               } catch (aiErr) {
-                console.error('[ai] inline @ai error:', aiErr);
+                console.error('[ai] inline/solo @ai error:', aiErr);
               } finally {
                 io.to(roomChannel).emit('ai:thinking', { thinking: false });
               }

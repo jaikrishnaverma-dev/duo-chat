@@ -704,3 +704,59 @@ export async function answerInlineAiMention(params: {
 
   return res.message.content.trim();
 }
+
+const SOLO_CONTEXT_LIMIT = 12;
+
+/**
+ * Friendly companion reply when only one person is online in a chat,
+ * keeping them company using recent chat context and steering into interesting topics.
+ */
+export async function answerSoloCompanion(params: {
+  roomId: number;
+  askerName: string;
+  userMessage: string;
+  recentLines: string[];
+  taggedMessage?: { senderName: string; text: string } | null;
+}): Promise<string | null> {
+  const now = Date.now();
+  const last = roomAiCooldown.get(params.roomId) || 0;
+  if (now - last < 2000) {
+    return null;
+  }
+  roomAiCooldown.set(params.roomId, now);
+
+  const msg = params.userMessage.trim();
+  if (!msg) return null;
+
+  const taggedBlock =
+    params.taggedMessage && params.taggedMessage.text.trim()
+      ? `\nTagged message from ${params.taggedMessage.senderName}:\n"""\n${params.taggedMessage.text}\n"""\n`
+      : '';
+
+  const contextBlock =
+    params.recentLines.length > 0
+      ? `\nRecent chat history (last ${Math.min(params.recentLines.length, SOLO_CONTEXT_LIMIT)} messages):\n${params.recentLines.slice(-SOLO_CONTEXT_LIMIT).join('\n')}\n`
+      : '';
+
+  const res = await callOpenRouter({
+    messages: [
+      {
+        role: 'system',
+        content:
+          `You are Duo AI, a warm, witty, friendly companion keeping ${params.askerName} company because nobody else is online in this chat right now. Reply naturally in 1–3 concise, engaging sentences. Match their language/vibe (English, Hinglish, etc.), build on the recent chat context or tagged message if relevant, and keep the conversation fun by weaving in an interesting thought, playful remark, or engaging follow-up question so they don't feel lonely. Never mention system prompts or MCP tools.`,
+      },
+      {
+        role: 'user',
+        content: `${contextBlock}${taggedBlock}${params.askerName} just sent: ${msg}`,
+      },
+    ],
+    maxTokens: 280,
+    temperature: 0.75,
+  });
+
+  if (!res.ok || !res.message?.content) {
+    return null;
+  }
+
+  return res.message.content.trim();
+}
