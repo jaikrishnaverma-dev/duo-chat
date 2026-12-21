@@ -119,6 +119,32 @@ export function setupSocketServer(
   const socketFocus = new Map<string, boolean>();
   const lastRingAt = new Map<string, number>();
 
+  interface ActiveCallState {
+    callId: string;
+    mode: 'audio' | 'video';
+    startedByMemberId: number;
+    startedByName: string;
+    startedAt: number;
+    // memberId -> { name, socketId }
+    participants: Map<number, { name: string; socketId: string }>;
+  }
+  const activeCalls = new Map<number, ActiveCallState>();
+
+  function serializeCallState(call: ActiveCallState | undefined) {
+    if (!call) return null;
+    return {
+      callId: call.callId,
+      mode: call.mode,
+      startedByMemberId: call.startedByMemberId,
+      startedByName: call.startedByName,
+      startedAt: call.startedAt,
+      participants: Array.from(call.participants.entries()).map(([id, info]) => ({
+        memberId: id,
+        name: info.name,
+      })),
+    };
+  }
+
   function addPresence(roomId: number, memberId: number, socketId: string, focused: boolean) {
     let roomMap = activeMembers.get(roomId);
     if (!roomMap) {
@@ -272,6 +298,7 @@ export function setupSocketServer(
         ack?.({
           ok: true,
           onlineMemberIds: getOnlineMemberIds(auth.roomId),
+          activeCall: serializeCallState(activeCalls.get(auth.roomId)),
           me: me ? { id: Number(me.id), name: String(me.name) } : null,
           partner: partnerRow
             ? {
@@ -801,7 +828,160 @@ export function setupSocketServer(
       }
     );
 
+    // WebRTC Voice & Video Call Signaling (supports 1-to-1 and group mesh calls)
+    socket.on(
+      'call:start',
+      async (
+        payload: { mode?: 'audio' | 'video' },
+        ack?: (res: unknown) => void
+      ) => {
+        try {
+          const mode = payload?.mode === 'video' ? 'video' : 'audio';
+          let call = activeCalls.get(auth.roomId);
+          const isNewCall = !call;
+
+          if (!call) {
+            call = {
+              callId: `call-${auth.roomId}-${Date.now()}`,
+              mode,
+              startedByMemberId: auth.memberId,
+              startedByName: auth.memberName,
+              startedAt: Date.now(),
+              participants: new Map(),
+            };
+            activeCalls.set(auth.roomId, call);
+          }
+
+          call.participants.set(auth.memberId, {
+            name: auth.memberName,
+            socketId: socket.id,
+          });
+
+          const snapshot = serializeCallState(call);
+
+          if (isNewCall) {
+            const { message } = await createOrGetMessage({
+              roomId: auth.roomId,
+              memberId: auth.memberId,
+              clientId: `sys-call-${auth.memberId}-${Date.now()}`,
+              body: `${auth.memberName} started a ${mode === 'video' ? 'video' : 'voice'} call`,
+              type: 'system',
+            });
+            io.to(roomChannel).emit('message:new', { message });
+
+            socket.to(roomChannel).emit('call:incoming', {
+              call: snapshot,
+              fromMemberId: auth.memberId,
+              fromName: auth.memberName,
+              mode,
+            });
+
+            if (onRingTrigger) {
+              const [partnerRows] = await pool.query<RowDataPacket[]>(
+                'SELECT id FROM members WHERE room_id = ? AND id <> ?',
+                [auth.roomId, auth.memberId]
+              );
+              for (const r of partnerRows) {
+                const pid = Number(r.id);
+                if (!hasFocusedSocket(auth.roomId, pid)) {
+                  onRingTrigger({
+                    roomSlug: auth.roomSlug,
+                    roomName: auth.roomName,
+                    senderName: `${auth.memberName} (${mode === 'video' ? 'Video Call' : 'Voice Call'})`,
+                    recipientId: pid,
+                  }).catch(() => undefined);
+                }
+              }
+            }
+          } else {
+            socket.to(roomChannel).emit('call:peer_joined', {
+              memberId: auth.memberId,
+              name: auth.memberName,
+              call: snapshot,
+            });
+          }
+
+          io.to(roomChannel).emit('call:state', { call: snapshot });
+          ack?.({ ok: true, call: snapshot });
+        } catch (err) {
+          console.error('[socket] call:start error:', err);
+          ack?.({ ok: false, error: 'Could not start call' });
+        }
+      }
+    );
+
+    socket.on('call:join', (ack?: (res: unknown) => void) => {
+      const call = activeCalls.get(auth.roomId);
+      if (!call) {
+        ack?.({ ok: false, error: 'Call has ended' });
+        return;
+      }
+      call.participants.set(auth.memberId, {
+        name: auth.memberName,
+        socketId: socket.id,
+      });
+      const snapshot = serializeCallState(call);
+      socket.to(roomChannel).emit('call:peer_joined', {
+        memberId: auth.memberId,
+        name: auth.memberName,
+        call: snapshot,
+      });
+      io.to(roomChannel).emit('call:state', { call: snapshot });
+      ack?.({ ok: true, call: snapshot });
+    });
+
+    socket.on(
+      'call:signal',
+      (payload: { toMemberId?: number; signal?: Record<string, unknown> }) => {
+        const toMemberId = Number(payload?.toMemberId);
+        if (!Number.isFinite(toMemberId) || !payload?.signal) return;
+        const targetSockets = activeMembers.get(auth.roomId)?.get(toMemberId);
+        if (!targetSockets) return;
+        for (const sid of targetSockets) {
+          io.to(sid).emit('call:signal', {
+            fromMemberId: auth.memberId,
+            fromName: auth.memberName,
+            signal: payload.signal,
+          });
+        }
+      }
+    );
+
+    socket.on('call:decline', () => {
+      socket.to(roomChannel).emit('call:declined', {
+        byMemberId: auth.memberId,
+        byName: auth.memberName,
+      });
+    });
+
+    const leaveCallForSocket = () => {
+      const call = activeCalls.get(auth.roomId);
+      if (!call) return;
+      const entry = call.participants.get(auth.memberId);
+      if (!entry || entry.socketId !== socket.id) return;
+
+      call.participants.delete(auth.memberId);
+      if (call.participants.size === 0) {
+        activeCalls.delete(auth.roomId);
+        io.to(roomChannel).emit('call:state', { call: null });
+        io.to(roomChannel).emit('call:ended', { byMemberId: auth.memberId });
+      } else {
+        const snapshot = serializeCallState(call);
+        socket.to(roomChannel).emit('call:peer_left', {
+          memberId: auth.memberId,
+          call: snapshot,
+        });
+        io.to(roomChannel).emit('call:state', { call: snapshot });
+      }
+    };
+
+    socket.on('call:leave', (ack?: (res: unknown) => void) => {
+      leaveCallForSocket();
+      ack?.({ ok: true });
+    });
+
     socket.on('disconnect', async () => {
+      leaveCallForSocket();
       const wentOffline = removePresence(auth.roomId, auth.memberId, socket.id);
       const nowIso = new Date().toISOString();
       await pool

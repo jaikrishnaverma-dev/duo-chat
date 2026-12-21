@@ -27,6 +27,7 @@ import { PendingSharePayload, formatSharedText } from '../lib/shareTarget';
 import { soundEngine } from '../lib/sound';
 import { InstallPrompt } from './InstallPrompt';
 import { Lightbox } from './Lightbox';
+import { ActiveCallSnapshot, CallOverlay } from './CallOverlay';
 import { LockScreen } from './LockScreen';
 import { MessageBubble } from './MessageBubble';
 import { extractMessageMediaItems } from './MessageContent';
@@ -45,6 +46,7 @@ import {
   SendIcon,
   SunIcon,
   UsersIcon,
+  VideoIcon,
 } from './Icons';
 
 interface ChatRoomProps {
@@ -123,6 +125,15 @@ export function ChatRoom({
   const [forwardSearch, setForwardSearch] = useState('');
   const [forwardBusySlug, setForwardBusySlug] = useState<string | null>(null);
   const [forwardError, setForwardError] = useState<string | null>(null);
+  const [activeCallState, setActiveCallState] = useState<ActiveCallSnapshot | null>(null);
+  const [incomingCall, setIncomingCall] = useState<{
+    fromName: string;
+    mode: 'audio' | 'video';
+  } | null>(null);
+  const [inCall, setInCall] = useState<{
+    mode: 'audio' | 'video';
+    action: 'start' | 'join';
+  } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setActionToast(msg);
@@ -493,6 +504,7 @@ export function ChatRoom({
       socket.emit('join_room', { focused }, (ack?: {
         ok: boolean;
         onlineMemberIds?: number[];
+        activeCall?: ActiveCallSnapshot | null;
         partner?: MemberSummary | null;
         members?: MemberSummary[];
       }) => {
@@ -500,6 +512,9 @@ export function ChatRoom({
         setConnected(true);
         if (ack.onlineMemberIds) {
           setOnlineMemberIds(ack.onlineMemberIds);
+        }
+        if (ack.activeCall !== undefined) {
+          setActiveCallState(ack.activeCall);
         }
         if (ack.members && ack.members.length > 0) {
           setMembers((prev) => {
@@ -708,6 +723,27 @@ export function ChatRoom({
           prev.map((m) => (m.id === data.memberId ? { ...m, lastSeenAt: data.lastSeenAt } : m))
         );
       }
+    });
+
+    socket.on('call:state', (data: { call: ActiveCallSnapshot | null }) => {
+      setActiveCallState(data.call);
+      if (!data.call) {
+        setIncomingCall(null);
+      }
+    });
+
+    socket.on(
+      'call:incoming',
+      (data: { fromMemberId: number; fromName: string; mode: 'audio' | 'video' }) => {
+        if (data.fromMemberId === me.id) return;
+        setIncomingCall({ fromName: data.fromName, mode: data.mode });
+        soundEngine.play('ping');
+      }
+    );
+
+    socket.on('call:ended', () => {
+      setActiveCallState(null);
+      setIncomingCall(null);
     });
 
     socket.on('partner:joined', (data: {
@@ -1363,8 +1399,8 @@ export function ChatRoom({
       }}
     >
       {/* Minimal Header */}
-      <header className="safe-top shrink-0 z-20 px-2.5 pb-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <header className="safe-top shrink-0 z-20 px-2.5 pb-2 border-b border-stone-200/80 dark:border-white/10 bg-surface-lightCard/90 dark:bg-surface-card/90 backdrop-blur-md flex items-center justify-between gap-1">
+        <div className="flex-1 flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onGoHome}
@@ -1466,19 +1502,39 @@ export function ChatRoom({
           })()}
         </div>
 
-        <div className="flex items-center gap-0.5 relative" onClick={(e) => e.stopPropagation()}>
-          {partner && (
-            <button
-              type="button"
-              disabled={ringingCooldown || !connected}
-              onClick={handleRingPartner}
-              aria-label={otherMembers.length > 1 ? 'Ring room members' : `Ring ${partner.name}'s phone`}
-              title={otherMembers.length > 1 ? 'Ring room' : `Ring ${partner.name}`}
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
-            >
-              <PhoneRingIcon />
-            </button>
-          )}
+        <div className="flex items-center gap-0.5 relative shrink-0" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            disabled={!connected}
+            onClick={() => {
+              setIncomingCall(null);
+              setInCall({
+                mode: 'audio',
+                action: activeCallState ? 'join' : 'start',
+              });
+            }}
+            aria-label="Voice call"
+            title={activeCallState ? 'Join voice call' : 'Start voice call'}
+            className="min-w-[38px] min-h-[42px] rounded-full flex items-center justify-center text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
+          >
+            <PhoneRingIcon />
+          </button>
+          <button
+            type="button"
+            disabled={!connected}
+            onClick={() => {
+              setIncomingCall(null);
+              setInCall({
+                mode: 'video',
+                action: activeCallState ? 'join' : 'start',
+              });
+            }}
+            aria-label="Video call"
+            title={activeCallState ? 'Join video call' : 'Start video call'}
+            className="min-w-[38px] min-h-[42px] rounded-full flex items-center justify-center text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
+          >
+            <VideoIcon />
+          </button>
 
           <button
             type="button"
@@ -1505,6 +1561,72 @@ export function ChatRoom({
       {ringFeedback && (
         <div className="mx-3 mt-2 px-3.5 py-2 rounded-2xl bg-accent/15 border border-accent/30 text-xs font-medium text-center animate-pop-spring">
           {ringFeedback}
+        </div>
+      )}
+
+      {incomingCall && !inCall && (
+        <div
+          role="alertdialog"
+          aria-label="Incoming call"
+          className="mx-3 mt-2 p-3.5 rounded-2xl bg-emerald-600 text-white shadow-lg flex items-center justify-between gap-3 animate-pop-spring"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0 animate-pulse">
+              {incomingCall.mode === 'video' ? (
+                <VideoIcon className="w-5 h-5" />
+              ) : (
+                <PhoneRingIcon className="w-5 h-5" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="font-semibold text-sm truncate">
+                {incomingCall.fromName} is calling ({incomingCall.mode === 'video' ? 'Video' : 'Voice'})
+              </div>
+              <div className="text-xs text-white/85">Tap Accept to join call</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setIncomingCall(null);
+                socketRef.current?.emit('call:decline');
+              }}
+              className="min-h-[38px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const mode = incomingCall.mode;
+                setIncomingCall(null);
+                setInCall({ mode, action: 'join' });
+              }}
+              className="min-h-[38px] px-3.5 rounded-xl bg-white text-emerald-700 font-semibold text-xs"
+            >
+              Accept
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!incomingCall && !inCall && activeCallState && (
+        <div className="mx-3 mt-2 px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span className="font-medium truncate">
+              Ongoing {activeCallState.mode === 'video' ? 'video' : 'voice'} call ·{' '}
+              {activeCallState.participants.length} in call
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInCall({ mode: activeCallState.mode, action: 'join' })}
+            className="min-h-[34px] px-3 rounded-xl bg-emerald-600 text-white font-semibold shrink-0"
+          >
+            Join
+          </button>
         </div>
       )}
 
@@ -2064,6 +2186,18 @@ export function ChatRoom({
           items={mediaItems}
           initialIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}
+        />
+      )}
+
+      {inCall && socketRef.current && (
+        <CallOverlay
+          socket={socketRef.current}
+          roomName={initialInfo.room.name}
+          myId={me.id}
+          myName={me.name}
+          initialMode={inCall.mode}
+          action={inCall.action}
+          onClose={() => setInCall(null)}
         />
       )}
 
