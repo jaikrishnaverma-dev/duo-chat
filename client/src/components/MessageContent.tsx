@@ -6,6 +6,7 @@ import { ExternalLinkIcon } from './Icons';
 interface MessageContentProps {
   message: ChatMessage;
   isOwn: boolean;
+  isAiReply?: boolean;
   onOpenLightbox: (src: string) => void;
 }
 
@@ -57,6 +58,7 @@ export function extractMessageMediaItems(messages: ChatMessage[]): LightboxItem[
 export const MessageContent: React.FC<MessageContentProps> = ({
   message,
   isOwn,
+  isAiReply = false,
   onOpenLightbox,
 }) => {
   if (message.deletedAt) {
@@ -86,7 +88,11 @@ export const MessageContent: React.FC<MessageContentProps> = ({
             isOwn={isOwn}
             onOpen={() => onOpenLightbox(payload!.url)}
           />
-          {payload.caption && <p className="text-[15px] leading-snug">{payload.caption}</p>}
+          {payload.caption && (
+            <p className="text-[15px] leading-snug">
+              <LinkedText text={payload.caption} isOwn={isOwn} isAiReply={isAiReply} />
+            </p>
+          )}
         </div>
       );
     }
@@ -99,7 +105,11 @@ export const MessageContent: React.FC<MessageContentProps> = ({
             poster={payload.thumbUrl}
             onOpen={() => onOpenLightbox(payload!.url)}
           />
-          {payload.caption && <p className="text-[15px] leading-snug">{payload.caption}</p>}
+          {payload.caption && (
+            <p className="text-[15px] leading-snug">
+              <LinkedText text={payload.caption} isOwn={isOwn} isAiReply={isAiReply} />
+            </p>
+          )}
         </div>
       );
     }
@@ -159,7 +169,13 @@ export const MessageContent: React.FC<MessageContentProps> = ({
             );
           }
           return (
-            <PlainLink key={i} href={seg.value} isOwn={isOwn} />
+            <PlainLink
+              key={i}
+              href={seg.href || seg.value}
+              label={seg.value}
+              isOwn={isOwn}
+              isAiReply={isAiReply}
+            />
           );
         })}
       </div>
@@ -167,17 +183,61 @@ export const MessageContent: React.FC<MessageContentProps> = ({
   );
 };
 
-function PlainLink({ href, isOwn }: { href: string; isOwn: boolean }) {
+function LinkedText({
+  text,
+  isOwn,
+  isAiReply,
+}: {
+  text: string;
+  isOwn: boolean;
+  isAiReply?: boolean;
+}) {
+  const segs = parseMessageSegments(text);
+  return (
+    <>
+      {segs.map((seg, i) =>
+        seg.type === 'url' ? (
+          <PlainLink
+            key={i}
+            href={seg.href || seg.value}
+            label={seg.value}
+            isOwn={isOwn}
+            isAiReply={isAiReply}
+          />
+        ) : (
+          <React.Fragment key={i}>{seg.value}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+function PlainLink({
+  href,
+  label,
+  isOwn,
+  isAiReply = false,
+}: {
+  href: string;
+  label?: string;
+  isOwn: boolean;
+  isAiReply?: boolean;
+}) {
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className={`underline underline-offset-2 break-all ${
-        isOwn ? 'text-white decoration-white/60' : 'text-accent decoration-accent/60'
+      onClick={(e) => e.stopPropagation()}
+      className={`underline underline-offset-2 font-medium break-all ${
+        isAiReply
+          ? 'text-emerald-800 dark:text-emerald-200 decoration-emerald-600/70'
+          : isOwn
+            ? 'text-white decoration-white/75'
+            : 'text-accent dark:text-violet-300 decoration-accent/60'
       }`}
     >
-      {href}
+      {label || href}
     </a>
   );
 }

@@ -25,6 +25,7 @@ import {
   setSessionCookies,
 } from '../middleware/auth.js';
 import { createRoomLimiter, joinRoomLimiter } from '../middleware/rateLimit.js';
+import { createOrGetMessage } from '../services/messages.js';
 
 export const DEFAULT_MAX_MEMBERS = 2;
 export const EXTRA_MAX_MEMBERS = 20;
@@ -141,6 +142,16 @@ export interface RoomsRouterHooks {
     update: { maxMembers: number; allowExtraMembers: boolean; memberCount: number },
     systemMessageId?: number
   ) => void | Promise<void>;
+  onMessageForwarded?: (params: {
+    slug: string;
+    roomId: number;
+    roomName: string;
+    senderId: number;
+    senderName: string;
+    messageId: number;
+    body: string;
+    type: 'text' | 'media';
+  }) => void | Promise<void>;
 }
 
 export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
@@ -1353,6 +1364,92 @@ export function createRoomsRouter(hooks: RoomsRouterHooks = {}): Router {
 
     res.json({ ok: true, deletedSlug: auth.roomSlug });
   }));
+
+  // Forward a message into another chat/group that the caller belongs to
+  router.post(
+    '/:slug/forward',
+    asyncHandler(async (req: Request, res: Response) => {
+      const slugCheck = slugParamSchema.safeParse(req.params.slug);
+      if (!slugCheck.success) {
+        res.status(400).json({ error: 'Invalid room link' });
+        return;
+      }
+      const targetSlug = slugCheck.data;
+      const bodyRaw = typeof req.body?.body === 'string' ? req.body.body : '';
+      const msgType = req.body?.type === 'media' ? 'media' : 'text';
+      if (!bodyRaw.trim() || bodyRaw.length > 4000) {
+        res.status(400).json({ error: 'Message content is required (max 4000 chars).' });
+        return;
+      }
+
+      const [roomRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, slug, name FROM rooms WHERE slug = ? LIMIT 1',
+        [targetSlug]
+      );
+      if (roomRows.length === 0) {
+        res.status(404).json({ error: 'Target chat not found.' });
+        return;
+      }
+      const targetRoomId = Number(roomRows[0].id);
+      const targetRoomName = String(roomRows[0].name);
+
+      // Verify caller belongs to target room via room cookie OR Eco-Login identity
+      let verified = await resolveVerifiedMember(
+        targetSlug,
+        extractTokenFromCookies(req.cookies, targetSlug)
+      );
+      if (!verified) {
+        const ecoUser = extractEcoUserFromCookies(req.cookies);
+        if (ecoUser) {
+          const [matched] = await pool.query<RowDataPacket[]>(
+            `SELECT id, name
+             FROM members
+             WHERE room_id = ? AND (email = ? OR spent_user_id = ?)
+             ORDER BY id ASC LIMIT 1`,
+            [targetRoomId, ecoUser.email, ecoUser.spentUserId]
+          );
+          if (matched.length > 0) {
+            verified = {
+              memberId: Number(matched[0].id),
+              roomId: targetRoomId,
+              roomSlug: targetSlug,
+              deviceTokenHash: '',
+              memberName: String(matched[0].name),
+              roomName: targetRoomName,
+            };
+          }
+        }
+      }
+
+      if (!verified) {
+        res.status(403).json({ error: 'You are not a member of that chat.' });
+        return;
+      }
+
+      const { message } = await createOrGetMessage({
+        roomId: verified.roomId,
+        memberId: verified.memberId,
+        clientId: `fwd-${nanoid(12)}`,
+        body: bodyRaw,
+        type: msgType,
+      });
+
+      if (hooks.onMessageForwarded) {
+        await hooks.onMessageForwarded({
+          slug: verified.roomSlug,
+          roomId: verified.roomId,
+          roomName: verified.roomName,
+          senderId: verified.memberId,
+          senderName: verified.memberName,
+          messageId: message.id,
+          body: bodyRaw,
+          type: msgType,
+        });
+      }
+
+      res.status(201).json({ ok: true, message });
+    })
+  );
 
   // Admin: remove a member from a group (blocked on private 1-to-1 chats)
   router.delete(

@@ -17,6 +17,7 @@ async function main(): Promise<void> {
         socketManager?.emitPartnerJoined(slug, partner, systemMessageId),
       onRoomUpdated: (slug, update, systemMessageId) =>
         socketManager?.emitRoomUpdated(slug, update, systemMessageId),
+      onMessageForwarded: (params) => socketManager?.emitForwardedMessage(params),
     },
     pushHooks: {
       onMemberUnfocused: (roomId, memberId) =>

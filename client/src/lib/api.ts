@@ -414,6 +414,15 @@ export const api = {
       method: 'POST',
     }),
 
+  forwardMessage: (slug: string, payload: { body: string; type?: 'text' | 'media' }) =>
+    apiFetch<{ ok: boolean; message: ChatMessage }>(
+      `/api/rooms/${encodeURIComponent(slug)}/forward`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   createRoom: (payload: {
     roomName: string;
     memberName: string;

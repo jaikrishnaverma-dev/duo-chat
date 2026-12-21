@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { api, RoomInfoResponse } from '../lib/api';
+import { api, MyRoomSummary, RoomInfoResponse } from '../lib/api';
 import {
   formatDayLabel,
   formatLastSeen,
@@ -44,6 +44,7 @@ import {
   PhoneRingIcon,
   SendIcon,
   SunIcon,
+  UsersIcon,
 } from './Icons';
 
 interface ChatRoomProps {
@@ -107,6 +108,56 @@ export function ChatRoom({
   const partnerTyping = typingMemberIds.length > 0;
   const [aiThinking, setAiThinking] = useState(false);
   const aiThinkingTimerRef = useRef<number | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
+  const [forwardRooms, setForwardRooms] = useState<MyRoomSummary[]>([]);
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardBusySlug, setForwardBusySlug] = useState<string | null>(null);
+  const [forwardError, setForwardError] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setActionToast(msg);
+    window.setTimeout(() => {
+      setActionToast((cur) => (cur === msg ? null : cur));
+    }, 2200);
+  }, []);
+
+  const openForwardModal = useCallback(async (msg: ChatMessage) => {
+    setForwardTarget(msg);
+    setForwardSearch('');
+    setForwardError(null);
+    try {
+      const res = await api.listMyRooms();
+      setForwardRooms(res.rooms || []);
+    } catch {
+      setForwardRooms([]);
+    }
+  }, []);
+
+  const handleConfirmForward = useCallback(
+    async (room: MyRoomSummary) => {
+      if (!forwardTarget || forwardBusySlug) return;
+      setForwardBusySlug(room.slug);
+      setForwardError(null);
+      try {
+        await api.forwardMessage(room.slug, {
+          body: forwardTarget.body,
+          type: forwardTarget.type === 'media' ? 'media' : 'text',
+        });
+        const label =
+          room.isGroup || room.memberCount > 2
+            ? room.name
+            : room.savedContactName || room.partnerEmail || room.partnerName || room.name;
+        setForwardTarget(null);
+        showToast(`Forwarded to ${label}`);
+      } catch (err) {
+        setForwardError(err instanceof Error ? err.message : 'Could not forward message.');
+      } finally {
+        setForwardBusySlug(null);
+      }
+    },
+    [forwardTarget, forwardBusySlug, showToast]
+  );
   const memberNameById = useMemo(() => {
     const map = new Map<number, string>();
     for (const m of members) {
@@ -1612,6 +1663,15 @@ export function ChatRoom({
                       setReplyTarget(m);
                       textareaRef.current?.focus();
                     }}
+                    onCopy={async (text) => {
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        showToast('Message copied');
+                      } catch {
+                        showToast('Could not copy');
+                      }
+                    }}
+                    onForward={(m) => openForwardModal(m)}
                     onEdit={(m) => {
                       setReplyTarget(null);
                       setEditTarget(m);
@@ -1957,6 +2017,112 @@ export function ChatRoom({
           }}
           onBack={onGoHome}
         />
+      )}
+
+      {actionToast && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-stone-900/90 dark:bg-white/90 text-white dark:text-stone-900 text-xs font-semibold shadow-lg pointer-events-none">
+          {actionToast}
+        </div>
+      )}
+
+      {forwardTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setForwardTarget(null)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[80vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#1E182B] border border-stone-200 dark:border-white/15 shadow-2xl p-4 space-y-3 safe-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold">Forward message to…</h2>
+                <p className="text-xs text-stone-500 dark:text-stone-400 truncate max-w-[260px]">
+                  {forwardTarget.type === 'media' ? 'Media message' : forwardTarget.body}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setForwardTarget(null)}
+                className="p-1 text-stone-400"
+              >
+                <CloseIcon className="w-5 h-5" />
+              </button>
+            </div>
+
+            <input
+              type="search"
+              autoFocus
+              value={forwardSearch}
+              onChange={(e) => setForwardSearch(e.target.value)}
+              placeholder="Search chats or groups..."
+              className="w-full min-h-[40px] px-3.5 rounded-2xl bg-stone-100 dark:bg-surface-elevated text-sm focus:outline-none focus:ring-2 focus:ring-accent"
+            />
+
+            {forwardError && (
+              <p className="text-xs text-red-500 px-1">{forwardError}</p>
+            )}
+
+            <div className="flex-1 overflow-y-auto space-y-1 min-h-[160px]">
+              {forwardRooms
+                .filter((r) => {
+                  const q = forwardSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  const hay = `${r.name} ${r.savedContactName || ''} ${r.partnerEmail || ''} ${r.partnerName || ''}`.toLowerCase();
+                  return hay.includes(q);
+                })
+                .map((r) => {
+                  const isGrp = Boolean(r.isGroup ?? r.memberCount > 2);
+                  const title = isGrp
+                    ? r.name
+                    : r.savedContactName || r.partnerEmail || r.partnerName || r.name;
+                  const busy = forwardBusySlug === r.slug;
+                  return (
+                    <button
+                      key={r.slug}
+                      type="button"
+                      disabled={Boolean(forwardBusySlug)}
+                      onClick={() => handleConfirmForward(r)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 text-left disabled:opacity-60"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-10 h-10 flex items-center justify-center font-semibold text-sm shrink-0 ${
+                            isGrp
+                              ? 'rounded-2xl bg-violet-500/20 text-violet-600 dark:text-violet-300'
+                              : 'rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {isGrp ? (
+                            <UsersIcon className="w-4 h-4" />
+                          ) : (
+                            title.slice(0, 1).toUpperCase()
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">
+                            {title}
+                            {r.slug === slug ? ' (This chat)' : ''}
+                          </div>
+                          <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                            {isGrp ? `Group · ${r.memberCount} members` : '1-to-1 chat'}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-accent shrink-0">
+                        {busy ? 'Sending...' : 'Send'}
+                      </span>
+                    </button>
+                  );
+                })}
+              {forwardRooms.length === 0 && (
+                <p className="text-xs text-stone-500 dark:text-stone-400 text-center py-6">
+                  No chats found.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

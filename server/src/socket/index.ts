@@ -59,6 +59,16 @@ export interface SocketManager {
   ) => Promise<void>;
   markMemberUnfocused: (roomId: number, memberId: number) => void;
   hasFocusedSocket: (roomId: number, memberId: number) => boolean;
+  emitForwardedMessage: (params: {
+    slug: string;
+    roomId: number;
+    roomName: string;
+    senderId: number;
+    senderName: string;
+    messageId: number;
+    body: string;
+    type: 'text' | 'media';
+  }) => Promise<void>;
 }
 
 export type OnPushTrigger = (params: {
@@ -848,5 +858,42 @@ export function setupSocketServer(
       }
     },
     hasFocusedSocket,
+    emitForwardedMessage: async (params: {
+      slug: string;
+      roomId: number;
+      roomName: string;
+      senderId: number;
+      senderName: string;
+      messageId: number;
+      body: string;
+      type: 'text' | 'media';
+    }) => {
+      const msg = await getMessageById(params.messageId, params.roomId, params.senderId);
+      if (msg) {
+        io.to(`room:${params.slug}`).emit('message:new', { message: msg });
+      }
+      if (onPushTrigger) {
+        const [others] = await pool.query<RowDataPacket[]>(
+          'SELECT id FROM members WHERE room_id = ? AND id <> ?',
+          [params.roomId, params.senderId]
+        );
+        for (const r of others) {
+          const rid = Number(r.id);
+          if (!hasFocusedSocket(params.roomId, rid)) {
+            onPushTrigger({
+              roomId: params.roomId,
+              roomSlug: params.slug,
+              roomName: params.roomName,
+              messageId: params.messageId,
+              senderId: params.senderId,
+              senderName: params.senderName,
+              recipientId: rid,
+              body: params.body,
+              type: params.type,
+            }).catch((err) => console.error('[push] forward trigger error:', err));
+          }
+        }
+      }
+    },
   };
 }

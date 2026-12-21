@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { formatMessageTime, isEmojiOnly } from '../lib/format';
 import { ChatMessage } from '../lib/types';
-import { CheckIcon, ClockIcon, DoubleCheckIcon, EditIcon, MoreIcon, ReplyIcon, TrashIcon } from './Icons';
+import { CheckIcon, ClockIcon, CopyIcon, DoubleCheckIcon, EditIcon, MoreIcon, ReplyIcon, SendIcon, TrashIcon } from './Icons';
 import { MessageContent } from './MessageContent';
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
@@ -22,6 +22,8 @@ interface MessageBubbleProps {
   onOpenMenu: (messageId: number | null) => void;
   onToggleReaction: (messageId: number, emoji: string) => void;
   onReply: (message: ChatMessage) => void;
+  onCopy?: (text: string) => void;
+  onForward?: (message: ChatMessage) => void;
   onEdit: (message: ChatMessage) => void;
   onDelete: (message: ChatMessage) => void;
   onRetry: (message: ChatMessage) => void;
@@ -45,6 +47,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onOpenMenu,
   onToggleReaction,
   onReply,
+  onCopy,
+  onForward,
   onEdit,
   onDelete,
   onRetry,
@@ -286,6 +290,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <MessageContent
               message={message}
               isOwn={isOwn}
+              isAiReply={isAiReply}
               onOpenLightbox={onOpenLightbox}
             />
 
@@ -397,6 +402,46 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               <ReplyIcon className="w-4 h-4 text-stone-500" />
               <span>Reply</span>
             </button>
+            {(() => {
+              let copyText = '';
+              if (message.type === 'text') {
+                copyText = message.body;
+              } else if (message.type === 'media') {
+                try {
+                  const p = JSON.parse(message.body) as { caption?: string; url?: string };
+                  copyText = p.caption || p.url || '';
+                } catch {
+                  copyText = '';
+                }
+              }
+              if (!copyText.trim()) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCopy?.(copyText);
+                    onOpenMenu(null);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 text-left"
+                >
+                  <CopyIcon className="w-4 h-4 text-stone-500" />
+                  <span>Copy</span>
+                </button>
+              );
+            })()}
+            {onForward && (message.type === 'text' || message.type === 'media') && (
+              <button
+                type="button"
+                onClick={() => {
+                  onForward(message);
+                  onOpenMenu(null);
+                }}
+                className="min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 text-left"
+              >
+                <SendIcon className="w-4 h-4 text-stone-500" />
+                <span>Forward</span>
+              </button>
+            )}
             {isOwn && message.type === 'text' && (
               <button
                 type="button"
